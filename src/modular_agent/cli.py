@@ -4,13 +4,42 @@ import argparse
 import json
 import os
 import sys
-from pathlib import Path
+import uuid
 from dataclasses import asdict
+from pathlib import Path
 from typing import Any
 
 from .config import load_config
 from .protocol import Request
 from .router import Router
+
+
+def _paint(text: str, code: str) -> str:
+    if not sys.stdout.isatty() or os.environ.get("NO_COLOR") or os.environ.get("TERM") == "dumb":
+        return text
+    return f"\033[{code}m{text}\033[0m"
+
+
+def _run_request(router: Router, request: Request, json_output: bool, interactive: bool = False) -> str:
+    final_status = "error"
+    for event in router.run(request):
+        if event.event == "block":
+            block = event.block
+            if event.destination != "caller":
+                continue
+            if json_output:
+                print(json.dumps({"event": "block", "block": asdict(block)}, ensure_ascii=False), flush=True)
+            elif interactive:
+                print(f"\n{_paint(block.content, '0;37')}\n", flush=True)
+            else:
+                print(block.content, flush=True)
+        else:
+            final_status = event.status or "error"
+            if json_output:
+                print(json.dumps({"event": "finished", "status": final_status, "metadata": event.metadata}, ensure_ascii=False), flush=True)
+            elif not interactive or final_status != "completed":
+                print(f"[finished: {final_status}]", flush=True)
+    return final_status
 
 
 def main(argv: list[str] | None = None) -> int:
@@ -25,6 +54,7 @@ def main(argv: list[str] | None = None) -> int:
     parser.add_argument("--quiet-mcp", action="store_true", help="Hide MCP server diagnostic output")
     parser.add_argument("--usage", action="store_true", help="Show token usage totals stored in the session")
     parser.add_argument("--new-session", action="store_true", help="Start a fresh session instead of using configured session defaults")
+    parser.add_argument("--version", action="version", version="yami 0.1.0")
     args = parser.parse_args(argv)
     try:
         config = load_config(args.config)
@@ -59,6 +89,11 @@ def main(argv: list[str] | None = None) -> int:
                                 usage[key] += value
             print(json.dumps({"session_id": session_id, "usage": usage}, ensure_ascii=False, indent=2))
             return 0
+
+        interactive = args.prompt is None and sys.stdin.isatty() and not args.json
+        if interactive and not args.json and session_id is None:
+            session_id = str(uuid.uuid4())
+
         router = Router(config)
         if args.list_tools:
             try:
@@ -72,52 +107,64 @@ def main(argv: list[str] | None = None) -> int:
                 if callable(close):
                     close()
             return 0
-        raw: dict[str, Any] = {}
-        prompt = args.prompt
-        if prompt is None:
-            if sys.stdin.isatty():
-                try:
-                    prompt = input("yami> ").strip()
-                except EOFError:
-                    return 0
-                if not prompt:
-                    return 0
-            else:
-                raw = json.load(sys.stdin)
-        content = prompt or raw.get("content")
-        if not isinstance(content, str) or not content.strip():
-            parser.error("a non-empty prompt or JSON stdin field 'content' is required")
-        request = Request(
-            content=content,
-            profile=args.profile or raw.get("profile") or router_defaults.get("profile"),
-            session_id=session_id if args.new_session else session_id or raw.get("session_id"),
-            system=raw.get("system"),
-            metadata=raw.get("metadata", {}),
-            max_steps=raw.get("max_steps", router_defaults.get("max_steps")),
-            request_id=raw.get("request_id"),
-        )
-        final_status = "error"
+
         try:
-            for event in router.run(request):
-                if event.event == "block":
-                    block = event.block
-                    if event.destination != "caller":
+            if interactive:
+                print(_paint("Yami", "1;35") + _paint(" · coding assistant", "2"))
+                print(_paint("/help", "1") + " for commands · " + _paint("/exit", "1") + " to quit.\n")
+                while True:
+                    try:
+                        prompt = input("yami> ").strip()
+                    except EOFError:
+                        print()
+                        break
+                    except KeyboardInterrupt:
+                        print("\nUse /exit to quit.\n")
                         continue
-                    if args.json:
-                        print(json.dumps({"event": "block", "block": asdict(block)}, ensure_ascii=False), flush=True)
-                    else:
-                        print(block.content, flush=True)
-                else:
-                    final_status = event.status or "error"
-                    if args.json:
-                        print(json.dumps({"event": "finished", "status": final_status, "metadata": event.metadata}, ensure_ascii=False), flush=True)
-                    else:
-                        print(f"[finished: {final_status}]", flush=True)
+                    if not prompt:
+                        continue
+                    command = prompt.lower()
+                    if command in ("/exit", "/quit"):
+                        break
+                    if command == "/help":
+                        print("Enter a request to start a turn. Commands: /help, /clear, /exit, /quit\n")
+                        continue
+                    if command == "/clear":
+                        session_id = str(uuid.uuid4())
+                        print("Started a new conversation.\n")
+                        continue
+                    request = Request(
+                        content=prompt,
+                        profile=args.profile or router_defaults.get("profile"),
+                        session_id=session_id,
+                        max_steps=router_defaults.get("max_steps"),
+                    )
+                    _run_request(router, request, args.json, interactive=True)
+                    print()
+                return 0
+
+            raw: dict[str, Any] = {}
+            prompt = args.prompt
+            if prompt is None:
+                raw = json.load(sys.stdin)
+            content = prompt or raw.get("content")
+            if not isinstance(content, str) or not content.strip():
+                parser.error("a non-empty prompt or JSON stdin field 'content' is required")
+            request = Request(
+                content=content,
+                profile=args.profile or raw.get("profile") or router_defaults.get("profile"),
+                session_id=session_id if args.new_session else session_id or raw.get("session_id"),
+                system=raw.get("system"),
+                metadata=raw.get("metadata", {}),
+                max_steps=raw.get("max_steps", router_defaults.get("max_steps")),
+                request_id=raw.get("request_id"),
+            )
+            final_status = _run_request(router, request, args.json)
+            return 0 if final_status == "completed" else 1
         finally:
             close = getattr(router, "close", None)
             if callable(close):
                 close()
-        return 0 if final_status == "completed" else 1
     except (OSError, ValueError, json.JSONDecodeError) as error:
         print(f"modagent: {error}", file=sys.stderr)
         return 2

@@ -53,29 +53,76 @@ def test_custom_config_relative_paths_use_config_directory(monkeypatch, tmp_path
     assert config["router"]["mcp_cwd"] == str(config_dir)
 
 
-def test_cli_interactive_prompt_without_arguments(monkeypatch, capsys):
-    captured = {}
+def test_cli_interactive_chat_keeps_running_until_exit(monkeypatch, capsys):
+    captured = []
 
     class FakeRouter:
         def __init__(self, config):
             pass
 
         def run(self, request):
-            captured["content"] = request.content
+            captured.append((request.content, request.session_id))
+            yield Event("block", block=Block("answer", f"reply to {request.content}", {}))
             yield Event("finished", status="completed", metadata={})
+
+        def close(self):
+            captured.append(("closed", None))
 
     class InteractiveInput:
         def isatty(self):
             return True
 
+    answers = iter([" Приветик ", "следующий вопрос", "/exit"])
     monkeypatch.setattr(cli, "load_config", lambda path: {})
     monkeypatch.setattr(cli, "Router", FakeRouter)
     monkeypatch.setattr(cli.sys, "stdin", InteractiveInput())
-    monkeypatch.setattr("builtins.input", lambda prompt: " Приветик ")
+    monkeypatch.setattr("builtins.input", lambda prompt: next(answers))
 
     assert cli.main([]) == 0
-    assert captured["content"] == "Приветик"
-    assert "[finished: completed]" in capsys.readouterr().out
+    assert [content for content, _ in captured[:2]] == ["Приветик", "следующий вопрос"]
+    assert captured[0][1] and captured[0][1] == captured[1][1]
+    output = capsys.readouterr().out
+    assert "reply to Приветик" in output
+    assert "reply to следующий вопрос" in output
+    assert "[finished: completed]" not in output
+    assert captured[-1] == ("closed", None)
+
+
+def test_cli_returns_cleanly_on_interactive_eof(monkeypatch):
+    class InteractiveInput:
+        def isatty(self):
+            return True
+
+    monkeypatch.setattr(cli, "load_config", lambda path: {})
+    monkeypatch.setattr(cli.sys, "stdin", InteractiveInput())
+    monkeypatch.setattr("builtins.input", lambda prompt: (_ for _ in ()).throw(EOFError()))
+
+    assert cli.main([]) == 0
+
+
+def test_cli_interactive_help_does_not_call_model(monkeypatch, capsys):
+    class FakeRouter:
+        def __init__(self, config):
+            pass
+
+        def run(self, request):
+            raise AssertionError("help should not run a model request")
+
+        def close(self):
+            pass
+
+    class InteractiveInput:
+        def isatty(self):
+            return True
+
+    answers = iter(["/help", "/quit"])
+    monkeypatch.setattr(cli, "load_config", lambda path: {})
+    monkeypatch.setattr(cli, "Router", FakeRouter)
+    monkeypatch.setattr(cli.sys, "stdin", InteractiveInput())
+    monkeypatch.setattr("builtins.input", lambda prompt: next(answers))
+
+    assert cli.main([]) == 0
+    assert "/help, /clear, /exit, /quit" in capsys.readouterr().out
 
 
 def test_cli_returns_cleanly_on_interactive_eof(monkeypatch):
