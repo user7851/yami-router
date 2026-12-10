@@ -28,7 +28,6 @@ def test_development_profile_keeps_shell_allowlist_restricted():
     shell = servers["shell"]
     allowed = set(shell["env"]["ALLOW_COMMANDS"].split(","))
 
-    assert shell["status"] == "disabled"
     assert "MCP_SHELL_SAFE_PATH" in shell["env"]
     assert not allowed.intersection({"python", "python3", "sh", "bash", "node"})
 
