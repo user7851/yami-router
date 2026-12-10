@@ -21,6 +21,7 @@ def main(argv: list[str] | None = None) -> int:
     parser.add_argument("--profile", choices=["fast", "medium", "hard"])
     parser.add_argument("--session", help="Session id; omitted creates a new session")
     parser.add_argument("--json", action="store_true", help="Print protocol events as JSONL")
+    parser.add_argument("--usage", action="store_true", help="Show token usage totals stored in the session")
     args = parser.parse_args(argv)
     try:
         config = load_config(args.config)
@@ -30,6 +31,25 @@ def main(argv: list[str] | None = None) -> int:
             if Path(profile_name).name != profile_name or profile_name in (".", ".."):
                 raise ValueError("MCP profile must be a simple profile name")
             config.setdefault("router", {})["mcp_config"] = str(Path(profiles_dir) / f"{profile_name}.json")
+        if args.usage:
+            session_id = args.session
+            if not session_id:
+                raise ValueError("--usage requires --session ID")
+            router_config = config.get("router", {})
+            session_dir = Path(router_config.get("session_dir", "./data/sessions"))
+            safe_id = "".join(char for char in session_id if char.isalnum() or char in "-_.") or "session"
+            usage = {"input_tokens": 0, "output_tokens": 0, "total_tokens": 0}
+            path = session_dir / f"{safe_id}.jsonl"
+            if path.exists():
+                for line in path.read_text(encoding="utf-8").splitlines():
+                    row = json.loads(line)
+                    if row.get("event") == "model_usage":
+                        for key in usage:
+                            value = row.get(key)
+                            if isinstance(value, int):
+                                usage[key] += value
+            print(json.dumps({"session_id": session_id, "usage": usage}, ensure_ascii=False, indent=2))
+            return 0
         router = Router(config)
         if args.list_tools:
             try:

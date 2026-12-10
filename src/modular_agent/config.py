@@ -15,7 +15,22 @@ DEFAULT_CONFIG: dict[str, Any] = {
         "timeout": 90,
     },
     "router": {
-        "defaults": {"profile": "medium", "max_steps": 8, "system": "You are a helpful assistant. Use tools when useful."},
+        "defaults": {
+            "profile": "medium",
+            "max_steps": 32,
+            "system": (
+                "You are Yami, an autonomous coding agent. Start each task by forming a concise plan. "
+                "Use available tools to inspect and modify the project, run relevant checks, examine "
+                "each result, and reassess or revise your plan before continuing until the task is complete "
+                "or you need information you cannot obtain. Do not claim checks passed "
+                "unless you ran them. Keep changes focused and report what changed, what you verified, "
+                "and any remaining blockers."
+            ),
+        },
+        "max_steps": 32,
+        "max_tool_calls": 128,
+        "max_runtime_seconds": 1800,
+        "usage_tracking": True,
         "modules": [],
         "mcp_config": "config/mcp.json",
         "mcp_profiles_dir": "config/mcp-profiles",

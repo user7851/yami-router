@@ -20,3 +20,20 @@ def test_cli_prints_block_then_finished_json(monkeypatch, capsys):
     rows = [json.loads(line) for line in capsys.readouterr().out.splitlines()]
     assert [row["event"] for row in rows] == ["block", "finished"]
     assert rows[-1]["status"] == "completed"
+
+
+def test_cli_reports_session_token_usage(tmp_path, capsys):
+    session_file = tmp_path / "coding.jsonl"
+    session_file.write_text(
+        json.dumps({"event": "model_usage", "input_tokens": 30, "output_tokens": 7, "total_tokens": 37}) + "\n"
+        + json.dumps({"event": "model_usage", "input_tokens": 12, "output_tokens": 3, "total_tokens": 15}) + "\n",
+        encoding="utf-8",
+    )
+    config_file = tmp_path / "agent.json"
+    config_file.write_text(json.dumps({"router": {"session_dir": str(tmp_path)}}), encoding="utf-8")
+    assert cli.main(["--config", str(config_file), "--session", "coding", "--usage"]) == 0
+    assert json.loads(capsys.readouterr().out)["usage"] == {
+        "input_tokens": 42,
+        "output_tokens": 10,
+        "total_tokens": 52,
+    }

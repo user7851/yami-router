@@ -3,6 +3,7 @@ from __future__ import annotations
 import importlib
 import importlib.metadata
 import json
+import time
 import uuid
 from datetime import datetime, timezone
 from pathlib import Path
@@ -87,16 +88,24 @@ class Router:
         router_config = self.config.get("router", {})
         defaults = router_config.get("defaults", {})
         profile = request.profile or defaults.get("profile", "medium")
-        max_steps = request.max_steps if request.max_steps is not None else defaults.get("max_steps", 8)
+        max_steps = request.max_steps if request.max_steps is not None else router_config.get("max_steps", defaults.get("max_steps", 32))
         system = request.system or defaults.get("system", "You are a helpful assistant.")
         history = self._read_session(session_id)
         history.append({"role": "user", "content": request.content})
         self._record(session_id, {"event": "request", "run_id": run_id, "request": self._request_json(request)})
         status = "completed"
         metadata: dict[str, Any] = {"run_id": run_id, "session_id": session_id}
+        max_tool_calls = router_config.get("max_tool_calls", 128)
+        max_runtime_seconds = router_config.get("max_runtime_seconds", 1800)
+        tool_call_count = 0
+        started_at = time.monotonic()
         try:
             messages: list[dict[str, Any]] = [{"role": "system", "content": system}, *history]
-            for _ in range(max_steps):
+            for step in range(max_steps):
+                if time.monotonic() - started_at >= max_runtime_seconds:
+                    status = "max_runtime"
+                    metadata["reason"] = "Run time limit reached"
+                    break
                 available = self._available_tools()
                 result = self.core.complete(messages, profile, available)
                 metadata["model"] = result.model
@@ -104,6 +113,14 @@ class Router:
                 for key, value in (("input_tokens", result.input_tokens), ("output_tokens", result.output_tokens), ("total_tokens", result.total_tokens)):
                     if value is not None:
                         usage[key] += value
+                self._record(session_id, {
+                    "event": "model_usage",
+                    "run_id": run_id,
+                    "model": result.model,
+                    "input_tokens": result.input_tokens,
+                    "output_tokens": result.output_tokens,
+                    "total_tokens": result.total_tokens,
+                })
                 if result.content:
                     block = Block(router_config.get("block_type", "answer"), result.content, {"run_id": run_id, "session_id": session_id})
                     self._record(session_id, {"event": "block", "block": self._block_json(block)})
@@ -124,7 +141,16 @@ class Router:
                     if result.content:
                         self._append_message(self._session_path(session_id), "assistant", result.content)
                     break
+                if tool_call_count + len(result.tool_calls) > max_tool_calls:
+                    status = "max_tool_calls"
+                    metadata["reason"] = "Tool call limit reached"
+                    break
                 for call in result.tool_calls:
+                    if tool_call_count >= max_tool_calls:
+                        status = "max_tool_calls"
+                        metadata["reason"] = "Tool call limit reached"
+                        break
+                    tool_call_count += 1
                     module_name = call.name.split(".", 1)[0]
                     module = self.modules.get(module_name)
                     current = {tool.name for tool in self._available_tools()}
@@ -137,12 +163,17 @@ class Router:
                             tool_result = {"error": str(error)}
                     self._record(session_id, {"event": "tool", "name": call.name, "arguments": call.arguments, "result": tool_result})
                     messages.append({"role": "tool", "tool_call_id": call.id, "content": json.dumps(tool_result, ensure_ascii=False)})
+                if status == "max_tool_calls":
+                    break
             else:
                 status = "max_steps"
                 metadata["reason"] = "Tool/model step limit reached"
         except Exception as error:
             status = "error"
             metadata["error"] = str(error)
+        metadata["steps"] = step + 1 if "step" in locals() else 0
+        metadata["tool_calls"] = tool_call_count
+        metadata["duration_seconds"] = round(time.monotonic() - started_at, 3)
         self._record(session_id, {"event": "finished", "status": status, "metadata": metadata})
         yield Event("finished", status=status, metadata=metadata)
 
