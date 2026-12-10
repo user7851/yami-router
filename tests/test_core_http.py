@@ -33,12 +33,39 @@ class Handler(BaseHTTPRequestHandler):
             }}]}
         else:
             response = {"choices": [{"message": {"role": "assistant", "content": "<answer>42</answer>"}}]}
-        body = json.dumps(response).encode()
-        self.send_response(200)
-        self.send_header("Content-Type", "application/json")
-        self.send_header("Content-Length", str(len(body)))
-        self.end_headers()
-        self.wfile.write(body)
+        if payload.get("stream"):
+            message = response["choices"][0]["message"]
+            chunks = []
+            if message.get("content"):
+                content = message["content"]
+                midpoint = max(1, len(content) // 2)
+                chunks.extend([
+                    {"choices": [{"delta": {"content": content[:midpoint]}}]},
+                    {"choices": [{"delta": {"content": content[midpoint:]}}]},
+                ])
+            if message.get("tool_calls"):
+                call = message["tool_calls"][0]
+                chunks.append({"choices": [{"delta": {"tool_calls": [{
+                    "index": 0, "id": call["id"], "type": "function",
+                    "function": {"name": call["function"]["name"], "arguments": call["function"]["arguments"]},
+                }]}}]})
+            chunks.append({"choices": [{"delta": {}, "finish_reason": "tool_calls" if message.get("tool_calls") else "stop"}]})
+            if response.get("usage"):
+                chunks.append({"choices": [], "usage": response["usage"]})
+            body = "".join(f"data: {json.dumps(chunk)}\n\n" for chunk in chunks) + "data: [DONE]\n\n"
+            encoded = body.encode()
+            self.send_response(200)
+            self.send_header("Content-Type", "text/event-stream")
+            self.send_header("Content-Length", str(len(encoded)))
+            self.end_headers()
+            self.wfile.write(encoded)
+        else:
+            body = json.dumps(response).encode()
+            self.send_response(200)
+            self.send_header("Content-Type", "application/json")
+            self.send_header("Content-Length", str(len(body)))
+            self.end_headers()
+            self.wfile.write(body)
 
     def log_message(self, format, *args):
         pass

@@ -28,6 +28,8 @@ DEFAULT_CONFIG: dict[str, Any] = {
                 "writing tool-call JSON into prose. Output user-facing text only inside an explicit tag such as "
                 "<answer>...</answer>; anything outside tags is internal reasoning and must not be shown. "
                 "Use <answer> for the final response so it is delivered to the same caller that sent the request. "
+                "Put every answer paragraph or self-contained meaningful unit in its own <answer>...</answer> tag; "
+                "close each tag promptly so the router can deliver that complete block immediately. "
                 "Use other output tags only when requested and routed; do not put tool calls inside answer tags."
             ),
         },

@@ -2,8 +2,11 @@ from __future__ import annotations
 
 import importlib
 import importlib.metadata
+import inspect
 import json
+import queue
 import re
+import threading
 import time
 import uuid
 from datetime import datetime, timezone
@@ -13,6 +16,56 @@ from typing import Any, Iterator
 from .core import OpenAICompatibleCore
 from .mcp_client import MCPServer
 from .protocol import Block, Event, Request
+
+
+class _TaggedBlockStream:
+    def __init__(self):
+        self.buffer = ""
+        self.active_tag: str | None = None
+        self.active_content = ""
+        self.started: list[str] = []
+        self.opening = re.compile(r"<([A-Za-z][A-Za-z0-9_-]*)>", re.IGNORECASE)
+        self.closing = re.compile(r"</([A-Za-z][A-Za-z0-9_-]*)>", re.IGNORECASE)
+
+    def feed(self, chunk: str, final: bool = False) -> list[tuple[str, str]]:
+        self.buffer += chunk
+        self.started = []
+        blocks: list[tuple[str, str]] = []
+        while self.buffer:
+            if self.active_tag is None:
+                match = self.opening.search(self.buffer)
+                if match is None:
+                    if final:
+                        self.buffer = ""
+                    else:
+                        self.buffer = self.buffer[-64:]
+                    break
+                self.active_tag = match.group(1).lower()
+                self.started.append(self.active_tag)
+                self.active_content = ""
+                self.buffer = self.buffer[match.end():]
+            closing = self.closing.search(self.buffer)
+            while closing is not None and closing.group(1).lower() != self.active_tag:
+                closing = self.closing.search(self.buffer, closing.end())
+            if closing is None:
+                if final:
+                    self.buffer = ""
+                    self.active_tag = None
+                    self.active_content = ""
+                else:
+                    keep = min(64, len(self.buffer))
+                    if keep < len(self.buffer):
+                        self.active_content += self.buffer[:-keep]
+                    self.buffer = self.buffer[-keep:]
+                break
+            self.active_content += self.buffer[:closing.start()]
+            content = self.active_content.strip()
+            if content:
+                blocks.append((self.active_tag, content))
+            self.active_tag = None
+            self.active_content = ""
+            self.buffer = self.buffer[closing.end():]
+        return blocks
 
 
 class Router:
@@ -172,10 +225,72 @@ class Router:
                     "tool_calls": tool_call_count,
                 })
                 available = self._available_tools()
+                stream_queue: queue.Queue = queue.Queue()
+                stream_done = object()
+                stream_error: list[BaseException] = []
+
+                def request_model() -> None:
+                    try:
+                        complete = self.core.complete
+                        parameters = inspect.signature(complete).parameters.values()
+                        supports_stream = any(
+                            parameter.name == "on_chunk" or parameter.kind == inspect.Parameter.VAR_KEYWORD
+                            for parameter in parameters
+                        )
+                        if supports_stream:
+                            result = complete(
+                                messages, profile, available,
+                                on_chunk=lambda chunk: stream_queue.put(("chunk", chunk)),
+                            )
+                        else:
+                            result = complete(messages, profile, available)
+                        stream_queue.put(("result", result))
+                    except BaseException as error:
+                        stream_queue.put(("error", error))
+                    finally:
+                        stream_queue.put(("done", stream_done))
+
                 yield Event("status", status="thinking", metadata={"phase": "thinking", "step": step + 1})
                 model_started_at = time.monotonic()
-                result = self.core.complete(messages, profile, available)
+                worker = threading.Thread(target=request_model, daemon=True)
+                worker.start()
+                stream_parser = _TaggedBlockStream()
+                model_active = False
+                streamed_content = False
+                result = None
+                while True:
+                    try:
+                        kind, value = stream_queue.get(timeout=0.1)
+                    except queue.Empty:
+                        if time.monotonic() - started_at >= max_runtime_seconds:
+                            raise TimeoutError("Run time limit reached while waiting for the model")
+                        continue
+                    if kind == "chunk":
+                        if value == "\x00MODEL_STARTED\x00":
+                            if not model_active:
+                                model_active = True
+                                yield Event("status", status="model_started", metadata={"phase": "model_started", "step": step + 1})
+                            continue
+                        streamed_content = True
+                        ready_blocks = stream_parser.feed(value)
+                        for tag in stream_parser.started:
+                            if tag == "answer":
+                                yield Event("status", status="answer_open", metadata={"phase": "answer_open", "step": step + 1})
+                        for block_type, block_content in ready_blocks:
+                            yield from self._dispatch_block(block_type, block_content, run_id, session_id, request, router_config)
+                    elif kind == "result":
+                        result = value
+                    elif kind == "error":
+                        stream_error.append(value)
+                    elif kind == "done":
+                        break
+                worker.join(timeout=0.1)
+                if stream_error:
+                    raise stream_error[0]
+                if result is None:
+                    raise RuntimeError("Model stream ended without a result")
                 model_duration = round(time.monotonic() - model_started_at, 3)
+                metadata["model_started"] = model_active
                 metadata["model"] = result.model
                 self._record(session_id, {
                     "event": "model_call",
@@ -199,24 +314,15 @@ class Router:
                         "output_tokens": result.output_tokens,
                         "total_tokens": result.total_tokens,
                     })
-                if result.content:
-                    if not result.tool_calls:
-                        yield Event("status", status="writing", metadata={"phase": "writing"})
-                    for block_type, block_content in self._tagged_blocks(result.content):
-                        block = Block(block_type, block_content, {"run_id": run_id, "session_id": session_id})
-                        self._record(session_id, {"event": "block", "block": self._block_json(block)})
-                        routes = [route for route in router_config.get("routes", []) if route.get("type") in (block.type, "*")]
-                        if not router_config.get("routes"):
-                            yield Event("block", block=block, destination="caller")
-                        for route in routes:
-                            destination = route.get("to", "caller")
-                            if destination == "caller":
-                                yield Event("block", block=block, destination=destination)
-                            elif destination in self.modules:
-                                module = self.modules[destination]
-                                handler = getattr(module, "handle_event", None)
-                                if callable(handler) and getattr(module, "status", "available") == "available":
-                                    handler({"event": "block", "block": self._block_json(block), "metadata": request.metadata})
+                if result.content and not streamed_content:
+                    if not model_active:
+                        model_active = True
+                        yield Event("status", status="model_started", metadata={"phase": "model_started", "step": step + 1})
+                    for tag, _ in self._tagged_blocks(result.content):
+                        if tag == "answer":
+                            yield Event("status", status="answer_open", metadata={"phase": "answer_open", "step": step + 1})
+                    for block_type, block_content in stream_parser.feed(result.content, final=True):
+                        yield from self._dispatch_block(block_type, block_content, run_id, session_id, request, router_config)
                 messages.append(result.assistant_message)
                 self._record(session_id, {
                     "event": "model_response",
@@ -318,6 +424,30 @@ class Router:
             self._record(session_id, {"event": "run_interrupted", "run_id": run_id, "status": status, "metadata": metadata})
         self._record(session_id, {"event": "finished", "status": status, "metadata": metadata})
         yield Event("finished", status=status, metadata=metadata)
+
+    def _dispatch_block(
+        self,
+        block_type: str,
+        block_content: str,
+        run_id: str,
+        session_id: str,
+        request: Request,
+        router_config: dict[str, Any],
+    ) -> Iterator[Event]:
+        block = Block(block_type, block_content, {"run_id": run_id, "session_id": session_id})
+        self._record(session_id, {"event": "block", "block": self._block_json(block)})
+        routes = [route for route in router_config.get("routes", []) if route.get("type") in (block.type, "*")]
+        if not router_config.get("routes"):
+            yield Event("block", block=block, destination="caller")
+        for route in routes:
+            destination = route.get("to", "caller")
+            if destination == "caller":
+                yield Event("block", block=block, destination=destination)
+            elif destination in self.modules:
+                module = self.modules[destination]
+                handler = getattr(module, "handle_event", None)
+                if callable(handler) and getattr(module, "status", "available") == "available":
+                    handler({"event": "block", "block": self._block_json(block), "metadata": request.metadata})
 
     @staticmethod
     def _tagged_blocks(content: str) -> Iterator[tuple[str, str]]:

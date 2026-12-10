@@ -6,7 +6,7 @@ from types import SimpleNamespace
 from modular_agent.config import DEFAULT_CONFIG
 from modular_agent.core import OpenAICompatibleCore
 from modular_agent.protocol import ModelResult, ToolCall
-from modular_agent.router import Router
+from modular_agent.router import Router, _TaggedBlockStream
 
 
 class FakeCore:
@@ -24,6 +24,17 @@ class FakeCore:
         return ModelResult("<answer>42</answer>", [], message, "fake-model", 30, 2, 32)
 
 
+def test_tagged_stream_emits_only_complete_blocks_and_ignores_unclosed_content():
+    parser = _TaggedBlockStream()
+    assert parser.feed("internal <answer>First") == []
+    assert parser.started == ["answer"]
+    assert parser.feed(" paragraph</answer><answer>Second paragraph</answer><answer>never closed") == [
+        ("answer", "First paragraph"),
+        ("answer", "Second paragraph"),
+    ]
+    assert parser.feed("", final=True) == []
+
+
 def test_router_dispatches_tool_emits_block_and_finished(tmp_path):
     config = json.loads(json.dumps(DEFAULT_CONFIG))
     config["router"]["session_dir"] = str(tmp_path)
@@ -31,10 +42,10 @@ def test_router_dispatches_tool_emits_block_and_finished(tmp_path):
     router = Router(config, core=FakeCore())
     request = SimpleNamespace(content="calculate", profile="medium", session_id="test", system=None, metadata={}, max_steps=5, request_id="r1")
     events = list(router.run(request))
-    assert [event.event for event in events] == ["status", "status", "status", "status", "status", "block", "finished"]
+    assert [event.event for event in events] == ["status", "status", "status", "status", "status", "status", "block", "finished"]
     statuses = [event for event in events if event.event == "status"]
-    assert [event.status for event in statuses] == ["thinking", "tool_call", "tool_call", "thinking", "writing"]
-    assert statuses[1].metadata["tools"][0]["name"] == "calculator.evaluate"
+    assert [event.status for event in statuses] == ["thinking", "tool_call", "tool_call", "thinking", "model_started", "answer_open"]
+    assert statuses[2].metadata["tools"][0]["name"] == "calculator.evaluate"
     block = next(event.block for event in events if event.event == "block")
     finished = events[-1]
     assert block.type == "answer"

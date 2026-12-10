@@ -35,10 +35,10 @@ def _run_request(router: Router, request: Request, json_output: bool, interactiv
 
     def show_status(event: Any) -> None:
         phase = event.metadata.get("phase", event.status or "working")
-        if phase == "thinking":
-            label = "Thinking…"
-        elif phase == "writing":
-            label = "Writing response…"
+        if phase in ("thinking", "model_started"):
+            label = "Model started…"
+        elif phase == "answer_open":
+            label = "Writing answer block…"
         elif phase == "tool_call":
             tools = event.metadata.get("tools", [])
             names = ", ".join(tool.get("name", "tool") for tool in tools)

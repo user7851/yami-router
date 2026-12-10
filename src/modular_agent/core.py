@@ -5,7 +5,7 @@ import os
 import urllib.error
 import urllib.parse
 import urllib.request
-from typing import Any
+from typing import Any, Callable
 
 from .protocol import ModelResult, ToolCall, ToolSpec
 
@@ -38,6 +38,53 @@ class OpenAICompatibleCore:
     def __init__(self, config: dict[str, Any]):
         self.config = config
 
+    @staticmethod
+    def _read_stream(response, on_chunk: Callable[[str], None]) -> dict[str, Any]:
+        content_parts: list[str] = []
+        tool_call_parts: dict[int, dict[str, Any]] = {}
+        usage: dict[str, Any] = {}
+        started = False
+        for raw_line in response:
+            line = raw_line.decode("utf-8", errors="replace").strip()
+            if not line or line.startswith(":") or not line.startswith("data:"):
+                continue
+            payload = line[5:].strip()
+            if payload == "[DONE]":
+                break
+            try:
+                chunk = json.loads(payload)
+            except json.JSONDecodeError as error:
+                raise ModelError(f"Invalid streaming response: {error}") from error
+            usage.update(chunk.get("usage") or {})
+            choices = chunk.get("choices", [])
+            if not started and choices:
+                started = True
+                on_chunk("\x00MODEL_STARTED\x00")
+            for choice in choices:
+                delta = choice.get("delta") or {}
+                text = delta.get("content")
+                if isinstance(text, str) and text:
+                    content_parts.append(text)
+                    on_chunk(text)
+                for call in delta.get("tool_calls", []):
+                    index = call.get("index", 0)
+                    state = tool_call_parts.setdefault(index, {"id": "", "type": "function", "function": {"name": "", "arguments": ""}})
+                    if call.get("id"):
+                        state["id"] = call["id"]
+                    if call.get("type"):
+                        state["type"] = call["type"]
+                    function = call.get("function") or {}
+                    state["function"]["name"] += function.get("name", "")
+                    state["function"]["arguments"] += function.get("arguments", "")
+        result: dict[str, Any] = {"choices": [{"message": {
+            "role": "assistant",
+            "content": "".join(content_parts) or None,
+            "tool_calls": [tool_call_parts[index] for index in sorted(tool_call_parts)],
+        }}]}
+        if usage:
+            result["usage"] = usage
+        return result
+
     def select_model(self, profile: str) -> tuple[str, str | None]:
         models = self.config.get("models", {})
         if profile in models:
@@ -52,7 +99,13 @@ class OpenAICompatibleCore:
         chosen = min(higher, key=order.index) if higher else max(candidates, key=order.index)
         return models[chosen], f"Profile '{profile}' unavailable; using '{chosen}'"
 
-    def complete(self, messages: list[dict[str, Any]], profile: str, tools: list[ToolSpec]) -> ModelResult:
+    def complete(
+        self,
+        messages: list[dict[str, Any]],
+        profile: str,
+        tools: list[ToolSpec],
+        on_chunk: Callable[[str], None] | None = None,
+    ) -> ModelResult:
         model, _ = self.select_model(profile)
         tool_mode = self.config.get("tool_mode", "native")
         if tool_mode not in ("native", "json"):
@@ -83,6 +136,9 @@ class OpenAICompatibleCore:
                 *messages,
             ]
         payload: dict[str, Any] = {"model": model, "messages": request_messages}
+        if on_chunk is not None:
+            payload["stream"] = True
+            payload["stream_options"] = {"include_usage": True}
         tool_names: dict[str, str] = {}
         if tools and tool_mode == "native":
             api_tools = []
@@ -115,7 +171,10 @@ class OpenAICompatibleCore:
         )
         try:
             with urllib.request.urlopen(request, timeout=self.config.get("timeout", 90)) as response:
-                data = json.loads(response.read().decode("utf-8"))
+                if on_chunk is None:
+                    data = json.loads(response.read().decode("utf-8"))
+                else:
+                    data = self._read_stream(response, on_chunk)
         except urllib.error.HTTPError as error:
             detail = error.read().decode("utf-8", errors="replace")
             raise ModelError(f"Model API returned HTTP {error.code}: {detail}") from error
