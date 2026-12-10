@@ -18,6 +18,7 @@ def test_default_config_paths_are_relative_to_installed_project(monkeypatch, tmp
     assert config["router"]["mcp_config"] == str(root / "config" / "mcp.json")
     assert config["router"]["mcp_profiles_dir"] == str(root / "config" / "mcp-profiles")
     assert config["router"]["session_dir"] == str(root / "data" / "sessions")
+    assert config["router"]["mcp_cwd"] == str(root)
 
 
 def test_custom_config_relative_paths_use_config_directory(monkeypatch, tmp_path):
@@ -25,13 +26,14 @@ def test_custom_config_relative_paths_use_config_directory(monkeypatch, tmp_path
     config_dir = tmp_path / "project"
     config_dir.mkdir()
     config_file = config_dir / "agent.json"
-    config_file.write_text(json.dumps({"router": {"mcp_config": "settings/mcp.json"}}), encoding="utf-8")
+    config_file.write_text(json.dumps({"router": {"mcp_config": "settings/mcp.json", "session_dir": "data/sessions"}}), encoding="utf-8")
     monkeypatch.chdir(tmp_path)
 
     config = load_config(config_file)
 
     assert config["router"]["mcp_config"] == str(config_dir / "settings" / "mcp.json")
-    assert config["router"]["session_dir"] == str(Path(cli.__file__).resolve().parents[2] / "data" / "sessions")
+    assert config["router"]["session_dir"] == str(config_dir / "data" / "sessions")
+    assert config["router"]["mcp_cwd"] == str(config_dir)
 
 
 def test_cli_prints_block_then_finished_json(monkeypatch, capsys):

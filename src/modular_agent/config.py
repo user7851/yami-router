@@ -65,14 +65,9 @@ def load_config(path: str | Path | None = None) -> dict[str, Any]:
         user = loaded
     config = _merge(DEFAULT_CONFIG, user)
     router = config.get("router", {})
-    user_router = user.get("router", {})
+    router["mcp_cwd"] = str(base_dir.resolve())
     for key in ("mcp_config", "mcp_profiles_dir", "session_dir"):
         value = router.get(key)
-        if key == "session_dir" and key not in user_router and configured_path is None:
-            router[key] = str((base_dir / value).resolve())
-            continue
-        if key == "session_dir" and key not in user_router:
-            continue
         if isinstance(value, str) and value and not Path(value).is_absolute():
             router[key] = str((base_dir / value).resolve())
     return config

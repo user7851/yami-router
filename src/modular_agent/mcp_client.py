@@ -129,7 +129,7 @@ class MCPServer:
             command=command,
             args=args,
             env=env,
-            cwd=self.config.get("cwd"),
+            cwd=self.config.get("cwd") or os.getcwd(),
         )
 
     def _submit(self, coroutine):
