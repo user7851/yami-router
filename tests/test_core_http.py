@@ -124,6 +124,40 @@ def test_core_json_tool_mode_parses_structured_action(monkeypatch):
         server.server_close()
 
 
+def test_core_normalizes_mcp_tool_names_for_api_and_maps_calls_back(monkeypatch):
+    Handler.responses = [{"choices": [{"message": {
+        "role": "assistant",
+        "content": None,
+        "tool_calls": [{"id": "call1", "type": "function", "function": {
+            "name": "filesystem__read_text_file",
+            "arguments": json.dumps({"path": "README.md"}),
+        }}],
+    }}]}]
+    server = HTTPServer(("127.0.0.1", 0), Handler)
+    thread = threading.Thread(target=server.serve_forever, daemon=True)
+    thread.start()
+    try:
+        monkeypatch.setenv("TEST_AGENT_KEY", "test-secret")
+        core = OpenAICompatibleCore({
+            "base_url": f"http://127.0.0.1:{server.server_port}/v1",
+            "api_key_env": "TEST_AGENT_KEY",
+            "models": {"fast": "demo"},
+        })
+        tool = ToolSpec("filesystem.read_text_file", "Read a file.", {
+            "type": "object", "properties": {"path": {"type": "string"}}, "required": ["path"],
+        })
+        result = core.complete([{"role": "user", "content": "read"}], "fast", [tool])
+
+        sent_name = Handler.seen["body"]["tools"][0]["function"]["name"]
+        assert sent_name == "filesystem__read_text_file"
+        assert result.tool_calls[0].name == "filesystem.read_text_file"
+        assert result.assistant_message["tool_calls"][0]["function"]["name"] == "filesystem.read_text_file"
+    finally:
+        server.shutdown()
+        thread.join(timeout=2)
+        server.server_close()
+
+
 def test_core_sends_tool_schema_for_function_calling(monkeypatch):
     Handler.responses = [{"choices": [{"message": {"role": "assistant", "content": "ok"}}]}]
     server = HTTPServer(("127.0.0.1", 0), Handler)
@@ -150,7 +184,7 @@ def test_core_sends_tool_schema_for_function_calling(monkeypatch):
         assert Handler.seen["body"]["tools"] == [{
             "type": "function",
             "function": {
-                "name": "calculator.evaluate",
+                "name": "calculator__evaluate",
                 "description": "Evaluate arithmetic.",
                 "parameters": tool.parameters,
             },

@@ -21,6 +21,18 @@ class FakeMCPServer:
         return {}
 
 
+def test_development_profile_keeps_shell_allowlist_restricted():
+    profile_path = Path(__file__).parents[1] / "config" / "mcp-profiles" / "development.json"
+    profile = json.loads(profile_path.read_text(encoding="utf-8"))
+    servers = {server["name"]: server for server in profile["servers"]}
+    shell = servers["shell"]
+    allowed = set(shell["env"]["ALLOW_COMMANDS"].split(","))
+
+    assert shell["status"] == "disabled"
+    assert "MCP_SHELL_SAFE_PATH" in shell["env"]
+    assert not allowed.intersection({"python", "python3", "sh", "bash", "node"})
+
+
 def test_router_uses_default_mcp_config(tmp_path, monkeypatch):
     mcp_config = tmp_path / "default.json"
     mcp_config.write_text(json.dumps({"servers": [

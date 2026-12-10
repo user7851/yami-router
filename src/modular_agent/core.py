@@ -65,8 +65,18 @@ class OpenAICompatibleCore:
                 *messages,
             ]
         payload: dict[str, Any] = {"model": model, "messages": request_messages}
+        tool_names: dict[str, str] = {}
         if tools and tool_mode == "native":
-            payload["tools"] = [{"type": "function", "function": {"name": t.name, "description": t.description, "parameters": t.parameters}} for t in tools]
+            api_tools = []
+            for tool in tools:
+                api_name = tool.name.replace(".", "__")
+                if len(api_name) > 64 or not all(char.isalnum() or char in "_-" for char in api_name):
+                    raise ModelError(f"Tool name {tool.name!r} cannot be represented in the OpenAI function-calling format")
+                if api_name in tool_names:
+                    raise ModelError(f"Tool names collide after API normalization: {tool.name!r}")
+                tool_names[api_name] = tool.name
+                api_tools.append({"type": "function", "function": {"name": api_name, "description": tool.description, "parameters": tool.parameters}})
+            payload["tools"] = api_tools
             payload["tool_choice"] = "auto"
         base_url = self.config.get("base_url", "https://api.openai.com/v1").rstrip("/")
         endpoint = self.config.get("endpoint", "/chat/completions")
@@ -95,7 +105,22 @@ class OpenAICompatibleCore:
             raise ModelError(f"Model API request failed: {error}") from error
         try:
             message = data["choices"][0]["message"]
-            calls = [ToolCall(id=c["id"], name=c["function"]["name"], arguments=json.loads(c["function"].get("arguments") or "{}")) for c in message.get("tool_calls", [])]
+            calls = [ToolCall(
+                id=c["id"],
+                name=tool_names.get(c["function"]["name"], c["function"]["name"]),
+                arguments=json.loads(c["function"].get("arguments") or "{}"),
+            ) for c in message.get("tool_calls", [])]
+            if tool_names:
+                message = {
+                    **message,
+                    "tool_calls": [
+                        {
+                            **call,
+                            "function": {**call["function"], "name": tool_names.get(call["function"]["name"], call["function"]["name"])},
+                        }
+                        for call in message.get("tool_calls", [])
+                    ],
+                }
             if tools and tool_mode == "json" and not calls and message.get("content"):
                 content = message["content"].strip()
                 if content.startswith("{"):

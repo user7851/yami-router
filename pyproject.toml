@@ -14,6 +14,7 @@ dependencies = [
 
 [project.scripts]
 modagent = "modular_agent.cli:main"
+yami = "modular_agent.cli:main"
 
 [project.entry-points."modular_agent.modules"]
 calculator = "modular_agent.modules.calculator:CalculatorModule"

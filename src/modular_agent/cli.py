@@ -13,7 +13,7 @@ from .router import Router
 
 
 def main(argv: list[str] | None = None) -> int:
-    parser = argparse.ArgumentParser(prog="modagent", description="Run a modular agent request")
+    parser = argparse.ArgumentParser(prog="yami", description="Run a Yami coding agent request")
     parser.add_argument("prompt", nargs="?", help="Request text (omit to read JSON request from stdin)")
     parser.add_argument("--config", help="JSON configuration path")
     parser.add_argument("--mcp-profile", help="Named MCP server profile from config/mcp-profiles/<name>.json (default: config/mcp.json)")
@@ -22,6 +22,7 @@ def main(argv: list[str] | None = None) -> int:
     parser.add_argument("--session", help="Session id; omitted creates a new session")
     parser.add_argument("--json", action="store_true", help="Print protocol events as JSONL")
     parser.add_argument("--usage", action="store_true", help="Show token usage totals stored in the session")
+    parser.add_argument("--new-session", action="store_true", help="Start a fresh session instead of using configured session defaults")
     args = parser.parse_args(argv)
     try:
         config = load_config(args.config)
@@ -31,8 +32,12 @@ def main(argv: list[str] | None = None) -> int:
             if Path(profile_name).name != profile_name or profile_name in (".", ".."):
                 raise ValueError("MCP profile must be a simple profile name")
             config.setdefault("router", {})["mcp_config"] = str(Path(profiles_dir) / f"{profile_name}.json")
+        router_defaults = config.get("router", {}).get("defaults", {})
+        default_session = router_defaults.get("session_id")
+        session_id = args.session or (None if args.new_session else default_session)
+        if args.new_session and args.session:
+            raise ValueError("--new-session cannot be combined with --session")
         if args.usage:
-            session_id = args.session
             if not session_id:
                 raise ValueError("--usage requires --session ID")
             router_config = config.get("router", {})
@@ -71,11 +76,11 @@ def main(argv: list[str] | None = None) -> int:
             parser.error("a non-empty prompt or JSON stdin field 'content' is required")
         request = Request(
             content=content,
-            profile=args.profile or raw.get("profile"),
-            session_id=args.session or raw.get("session_id"),
+            profile=args.profile or raw.get("profile") or router_defaults.get("profile"),
+            session_id=session_id if args.new_session else session_id or raw.get("session_id"),
             system=raw.get("system"),
             metadata=raw.get("metadata", {}),
-            max_steps=raw.get("max_steps"),
+            max_steps=raw.get("max_steps", router_defaults.get("max_steps")),
             request_id=raw.get("request_id"),
         )
         final_status = "error"

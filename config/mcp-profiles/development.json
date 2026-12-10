@@ -16,7 +16,8 @@
       "args": [],
       "cwd": ".",
       "env": {
-        "ALLOW_COMMANDS": "git,python,python3,pytest,uv,npm,npx,node,rg,ls,cat,find,grep,sed,mkdir,cp,mv,rm,touch,head,tail,sort,uniq,wc,chmod,which,whoami,pwd,echo,printf,tee,install,ln,sh,tar,zip,make"
+        "ALLOW_COMMANDS": "git,pytest,uv,npm,npx,rg,ls,cat,find,grep,mkdir,cp,mv,rm,touch,head,tail,sort,uniq,wc,chmod,which,whoami,pwd,echo,printf,tee,install,ln,tar,zip,make",
+        "MCP_SHELL_SAFE_PATH": "/run/current-system/sw/bin:/usr/local/bin:/usr/bin:/bin:/usr/sbin:/sbin"
       }
     }
   ]

@@ -22,6 +22,43 @@ def test_cli_prints_block_then_finished_json(monkeypatch, capsys):
     assert rows[-1]["status"] == "completed"
 
 
+def test_cli_uses_configured_session_default(monkeypatch, tmp_path):
+    captured = {}
+
+    class FakeRouter:
+        def __init__(self, config):
+            pass
+
+        def run(self, request):
+            captured["session_id"] = request.session_id
+            yield Event("finished", status="completed", metadata={})
+
+    config = {"router": {"defaults": {"session_id": "daily", "profile": "fast"}}}
+    monkeypatch.setattr(cli, "load_config", lambda path: config)
+    monkeypatch.setattr(cli, "Router", FakeRouter)
+
+    assert cli.main(["hello"]) == 0
+    assert captured["session_id"] == "daily"
+
+
+def test_cli_new_session_ignores_configured_session(monkeypatch):
+    captured = {}
+
+    class FakeRouter:
+        def __init__(self, config):
+            pass
+
+        def run(self, request):
+            captured["session_id"] = request.session_id
+            yield Event("finished", status="completed", metadata={})
+
+    monkeypatch.setattr(cli, "load_config", lambda path: {"router": {"defaults": {"session_id": "daily"}}})
+    monkeypatch.setattr(cli, "Router", FakeRouter)
+
+    assert cli.main(["hello", "--new-session"]) == 0
+    assert captured["session_id"] is None
+
+
 def test_cli_reports_session_token_usage(tmp_path, capsys):
     session_file = tmp_path / "coding.jsonl"
     session_file.write_text(
