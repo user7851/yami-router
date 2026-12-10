@@ -90,29 +90,62 @@ class Router:
         profile = request.profile or defaults.get("profile", "medium")
         max_steps = request.max_steps if request.max_steps is not None else router_config.get("max_steps", defaults.get("max_steps", 32))
         system = request.system or defaults.get("system", "You are a helpful assistant.")
+        interrupted = self._has_interrupted_run(session_id)
         history = self._read_session(session_id)
-        history.append({"role": "user", "content": request.content})
+        checkpoint_row = self._latest_checkpoint(session_id) if interrupted else None
+        if checkpoint_row is not None:
+            history = checkpoint_row["messages"]
+        pending_tool_calls = self._pending_tool_calls(history) if checkpoint_row is not None else []
+        if not history or history[0].get("role") != "system":
+            history.insert(0, {"role": "system", "content": system})
+        else:
+            history[0] = {"role": "system", "content": system}
+        user_message = {"role": "user", "content": request.content}
+        if not pending_tool_calls:
+            history.append(user_message)
         self._record(session_id, {"event": "request", "run_id": run_id, "request": self._request_json(request)})
+        if not pending_tool_calls:
+            self._record(session_id, {"event": "conversation_message", "message": user_message})
+        self._record(session_id, {"event": "run_started", "run_id": run_id})
         status = "completed"
-        metadata: dict[str, Any] = {"run_id": run_id, "session_id": session_id}
+        metadata: dict[str, Any] = {"run_id": run_id, "session_id": session_id, "resumed_after_interruption": interrupted}
         max_tool_calls = router_config.get("max_tool_calls", 128)
         max_runtime_seconds = router_config.get("max_runtime_seconds", 1800)
         tool_call_count = 0
         started_at = time.monotonic()
         try:
-            messages: list[dict[str, Any]] = [{"role": "system", "content": system}, *history]
-            for step in range(max_steps):
+            messages: list[dict[str, Any]] = history if checkpoint_row is not None else [{"role": "system", "content": system}, *history]
+            start_step = checkpoint_row.get("step", 1) if checkpoint_row else 0
+            if checkpoint_row:
+                tool_call_count = checkpoint_row.get("tool_calls", 0)
+            if pending_tool_calls:
+                for pending in pending_tool_calls:
+                    call_id, name, arguments = pending
+                    tool_result = self._execute_tool(name, arguments)
+                    tool_message = {"role": "tool", "tool_call_id": call_id, "content": json.dumps(tool_result, ensure_ascii=False)}
+                    messages.append(tool_message)
+                    tool_call_count += 1
+                    self._record(session_id, {"event": "tool", "run_id": run_id, "name": name, "arguments": arguments, "result": tool_result, "replayed_after_crash": True})
+                    self._record(session_id, {"event": "checkpoint", "run_id": run_id, "step": start_step, "messages": messages, "tool_calls": tool_call_count})
+            for step in range(start_step, start_step + max_steps):
                 if time.monotonic() - started_at >= max_runtime_seconds:
                     status = "max_runtime"
                     metadata["reason"] = "Run time limit reached"
                     break
+                self._record(session_id, {
+                    "event": "checkpoint",
+                    "run_id": run_id,
+                    "step": step + 1,
+                    "messages": messages,
+                    "tool_calls": tool_call_count,
+                })
                 available = self._available_tools()
                 result = self.core.complete(messages, profile, available)
                 metadata["model"] = result.model
                 if router_config.get("usage_tracking", True):
                     usage = metadata.setdefault("usage", {"input_tokens": 0, "output_tokens": 0, "total_tokens": 0})
                     for key, value in (("input_tokens", result.input_tokens), ("output_tokens", result.output_tokens), ("total_tokens", result.total_tokens)):
-                        if value is not None:
+                        if isinstance(value, int):
                             usage[key] += value
                     self._record(session_id, {
                         "event": "model_usage",
@@ -138,9 +171,24 @@ class Router:
                             if callable(handler) and getattr(module, "status", "available") == "available":
                                 handler({"event": "block", "block": self._block_json(block), "metadata": request.metadata})
                 messages.append(result.assistant_message)
+                self._record(session_id, {
+                    "event": "model_response",
+                    "run_id": run_id,
+                    "step": step + 1,
+                    "message": result.assistant_message,
+                })
+                self._record(session_id, {
+                    "event": "checkpoint",
+                    "run_id": run_id,
+                    "step": step + 1,
+                    "messages": messages,
+                    "tool_calls": tool_call_count,
+                })
                 if not result.tool_calls:
                     if result.content:
+                        assistant_message = {"role": "assistant", "content": result.content}
                         self._append_message(self._session_path(session_id), "assistant", result.content)
+                        self._record(session_id, {"event": "conversation_message", "message": assistant_message})
                     break
                 if tool_call_count + len(result.tool_calls) > max_tool_calls:
                     status = "max_tool_calls"
@@ -152,18 +200,17 @@ class Router:
                         metadata["reason"] = "Tool call limit reached"
                         break
                     tool_call_count += 1
-                    module_name = call.name.split(".", 1)[0]
-                    module = self.modules.get(module_name)
-                    current = {tool.name for tool in self._available_tools()}
-                    if module is None or call.name not in current or getattr(module, "status", "available") != "available":
-                        tool_result = {"error": f"Tool {call.name!r} is unavailable"}
-                    else:
-                        try:
-                            tool_result = module.execute(call.name, call.arguments)
-                        except Exception as error:
-                            tool_result = {"error": str(error)}
-                    self._record(session_id, {"event": "tool", "name": call.name, "arguments": call.arguments, "result": tool_result})
-                    messages.append({"role": "tool", "tool_call_id": call.id, "content": json.dumps(tool_result, ensure_ascii=False)})
+                    tool_result = self._execute_tool(call.name, call.arguments)
+                    self._record(session_id, {"event": "tool", "run_id": run_id, "name": call.name, "arguments": call.arguments, "result": tool_result})
+                    tool_message = {"role": "tool", "tool_call_id": call.id, "content": json.dumps(tool_result, ensure_ascii=False)}
+                    messages.append(tool_message)
+                    self._record(session_id, {
+                        "event": "checkpoint",
+                        "run_id": run_id,
+                        "step": step + 1,
+                        "messages": messages,
+                        "tool_calls": tool_call_count,
+                    })
                 if status == "max_tool_calls":
                     break
             else:
@@ -172,9 +219,15 @@ class Router:
         except Exception as error:
             status = "error"
             metadata["error"] = str(error)
+            if pending_tool_calls:
+                self._record(session_id, {"event": "recovery_needed", "run_id": run_id, "tool_calls": pending_tool_calls})
         metadata["steps"] = step + 1 if "step" in locals() else 0
         metadata["tool_calls"] = tool_call_count
         metadata["duration_seconds"] = round(time.monotonic() - started_at, 3)
+        if status == "completed":
+            self._record(session_id, {"event": "run_finished", "run_id": run_id, "status": status})
+        elif status not in ("max_steps", "max_runtime", "max_tool_calls"):
+            self._record(session_id, {"event": "run_interrupted", "run_id": run_id, "status": status, "metadata": metadata})
         self._record(session_id, {"event": "finished", "status": status, "metadata": metadata})
         yield Event("finished", status=status, metadata=metadata)
 
@@ -189,17 +242,108 @@ class Router:
         return tools
 
     def _read_session(self, session_id: str) -> list[dict[str, Any]]:
-        path = self._session_path(session_id)
+        rows = self._session_rows(session_id)
         messages = []
-        if path.exists():
-            try:
-                for line in path.read_text(encoding="utf-8").splitlines():
-                    row = json.loads(line)
-                    if row.get("event") == "message" and row.get("role") in ("user", "assistant"):
-                        messages.append({"role": row["role"], "content": row.get("content", "")})
-            except (OSError, json.JSONDecodeError):
-                pass
+        for row in rows:
+            if row.get("event") == "conversation_message":
+                message = row.get("message")
+                if self._valid_conversation_message(message):
+                    messages.append(message)
+            elif row.get("event") == "message" and row.get("role") in ("user", "assistant"):
+                messages.append({"role": row["role"], "content": row.get("content", "")})
+        if not messages:
+            for row in rows:
+                if row.get("event") == "request":
+                    content = row.get("request", {}).get("content")
+                    if isinstance(content, str):
+                        messages.append({"role": "user", "content": content})
+                elif row.get("event") == "block":
+                    block = row.get("block", {})
+                    content = block.get("content") if isinstance(block, dict) else None
+                    if isinstance(content, str):
+                        messages.append({"role": "assistant", "content": content})
         return messages
+
+    def _session_rows(self, session_id: str) -> list[dict[str, Any]]:
+        path = self._session_path(session_id)
+        if not path.exists():
+            return []
+        rows = []
+        try:
+            for line in path.read_text(encoding="utf-8").splitlines():
+                try:
+                    row = json.loads(line)
+                except json.JSONDecodeError:
+                    continue
+                if isinstance(row, dict):
+                    rows.append(row)
+        except OSError:
+            pass
+        return rows
+
+    @staticmethod
+    def _pending_tool_calls(messages: list[dict[str, Any]]) -> list[tuple[str, str, dict[str, Any]]]:
+        if not messages or messages[-1].get("role") != "assistant":
+            return []
+        calls = messages[-1].get("tool_calls", [])
+        answered = {message.get("tool_call_id") for message in messages if message.get("role") == "tool"}
+        pending = []
+        for call in calls:
+            if not isinstance(call, dict) or call.get("id") in answered:
+                continue
+            function = call.get("function", {})
+            name = function.get("name")
+            try:
+                arguments = json.loads(function.get("arguments") or "{}")
+            except (TypeError, json.JSONDecodeError):
+                continue
+            if isinstance(name, str) and isinstance(arguments, dict):
+                pending.append((call["id"], name, arguments))
+        return pending
+
+    def _execute_tool(self, name: str, arguments: dict[str, Any]) -> dict[str, Any]:
+        module_name = name.split(".", 1)[0]
+        module = self.modules.get(module_name)
+        current = {tool.name for tool in self._available_tools()}
+        if module is None or name not in current or getattr(module, "status", "available") != "available":
+            return {"error": f"Tool {name!r} is unavailable"}
+        try:
+            return module.execute(name, arguments)
+        except Exception as error:
+            return {"error": str(error)}
+
+    def _latest_checkpoint(self, session_id: str) -> dict[str, Any] | None:
+        latest = None
+        for row in self._session_rows(session_id):
+            if row.get("event") != "checkpoint":
+                continue
+            messages = row.get("messages")
+            if isinstance(messages, list) and all(
+                isinstance(item, dict) and (item.get("role") == "system" or self._valid_conversation_message(item))
+                for item in messages
+            ):
+                latest = row
+        return latest
+
+    def _has_interrupted_run(self, session_id: str) -> bool:
+        active_runs: set[str] = set()
+        for row in self._session_rows(session_id):
+            run_id = row.get("run_id")
+            if not isinstance(run_id, str):
+                continue
+            if row.get("event") == "run_started":
+                active_runs.add(run_id)
+            elif row.get("event") in ("run_finished", "run_interrupted"):
+                active_runs.discard(run_id)
+        return bool(active_runs)
+
+    @staticmethod
+    def _valid_conversation_message(message: Any) -> bool:
+        if not isinstance(message, dict) or message.get("role") not in ("user", "assistant", "tool"):
+            return False
+        if message["role"] == "assistant":
+            return isinstance(message.get("content"), (str, type(None))) and isinstance(message.get("tool_calls", []), list)
+        return isinstance(message.get("content"), str) and (message["role"] != "tool" or isinstance(message.get("tool_call_id"), str))
 
     def _record(self, session_id: str, data: dict[str, Any]) -> None:
         path = self._session_path(session_id)
@@ -207,9 +351,6 @@ class Router:
         row = {"timestamp": datetime.now(timezone.utc).isoformat(), **data}
         with path.open("a", encoding="utf-8") as handle:
             handle.write(json.dumps(row, ensure_ascii=False) + "\n")
-        if data.get("event") == "request":
-            request = data.get("request", {})
-            self._append_message(path, "user", request.get("content", ""))
 
     @staticmethod
     def _append_message(path: Path, role: str, content: str) -> None:

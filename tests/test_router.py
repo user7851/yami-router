@@ -43,6 +43,98 @@ def test_router_dispatches_tool_emits_block_and_finished(tmp_path):
     assert rows[-1]["event"] == "finished"
 
 
+def test_interrupted_tool_cycle_resumes_from_checkpoint(tmp_path):
+    config = json.loads(json.dumps(DEFAULT_CONFIG))
+    config["router"]["session_dir"] = str(tmp_path)
+    config["router"]["modules"] = ["calculator"]
+    session_path = tmp_path / "recover.jsonl"
+    session_path.parent.mkdir(parents=True, exist_ok=True)
+    rows = [
+        {"event": "run_started", "run_id": "crashed"},
+        {"event": "checkpoint", "run_id": "crashed", "step": 1, "messages": [
+            {"role": "system", "content": "system"},
+            {"role": "user", "content": "please calculate"},
+            {"role": "assistant", "content": None, "tool_calls": [{
+                "id": "call1", "type": "function", "function": {
+                    "name": "calculator.evaluate", "arguments": json.dumps({"expression": "6 * 7"})
+                }
+            }]},
+        ], "tool_calls": 0},
+        {"event": "model_response", "run_id": "crashed", "step": 1, "message": {
+            "role": "assistant", "content": None, "tool_calls": [{
+                "id": "call1", "type": "function", "function": {
+                    "name": "calculator.evaluate", "arguments": json.dumps({"expression": "6 * 7"})
+                }
+            }]
+        }},
+        {"event": "checkpoint", "run_id": "crashed", "step": 1, "messages": [
+            {"role": "system", "content": "system"},
+            {"role": "user", "content": "please calculate"},
+            {"role": "assistant", "content": None, "tool_calls": [{
+                "id": "call1", "type": "function", "function": {
+                    "name": "calculator.evaluate", "arguments": json.dumps({"expression": "6 * 7"})
+                }
+            }]},
+        ]},
+    ]
+    session_path.write_text("".join(json.dumps(row) + "\n" for row in rows), encoding="utf-8")
+
+    class ResumeCore:
+        def complete(self, messages, profile, tools):
+            tool_message = next(message for message in messages if message["role"] == "tool")
+            assert json.loads(tool_message["content"]) == {"result": 42}
+            assert messages[-1]["role"] == "tool"
+            assert sum(message["role"] == "assistant" and bool(message.get("tool_calls")) for message in messages) == 1
+            return ModelResult("calculation complete", [], {"role": "assistant", "content": "calculation complete"}, "fake")
+
+    events = list(Router(config, core=ResumeCore()).run(SimpleNamespace(
+        content="continue after interruption", profile="medium", session_id="recover", system=None,
+        metadata={}, max_steps=3, request_id="recovery",
+    )))
+    assert events[-1].status == "completed", events[-1].metadata["error"]
+    assert events[-1].metadata["resumed_after_interruption"] is True
+    rows_after = [json.loads(line) for line in session_path.read_text(encoding="utf-8").splitlines()]
+    assert any(row.get("event") == "run_finished" and row.get("run_id") == "crashed" for row in rows_after) is False
+    assert any(row.get("event") == "run_finished" and row.get("run_id") == "recovery" for row in rows_after)
+    assert sum(row.get("event") == "tool" and row.get("name") == "calculator.evaluate" for row in rows_after) == 1
+    assert any(row.get("event") == "tool" and row.get("replayed_after_crash") for row in rows_after)
+    assert sum(row.get("event") == "conversation_message" and row.get("message", {}).get("role") == "user" for row in rows_after) == 0
+    assert any(row.get("event") == "conversation_message" and row.get("message", {}).get("role") == "assistant" and row["message"].get("content") == "calculation complete" for row in rows_after)
+    assert sum(row.get("event") == "tool" and row.get("name") == "calculator.evaluate" for row in rows_after) == 1
+    assert any(row.get("event") == "tool" and row.get("replayed_after_crash") for row in rows_after)
+
+
+def test_unanswered_tool_call_is_resumed_once_from_checkpoint(tmp_path):
+    config = json.loads(json.dumps(DEFAULT_CONFIG))
+    config["router"]["session_dir"] = str(tmp_path)
+    config["router"]["modules"] = ["calculator"]
+    session_path = tmp_path / "pending.jsonl"
+    assistant_call = {"role": "assistant", "content": None, "tool_calls": [{
+        "id": "call1", "type": "function", "function": {
+            "name": "calculator.evaluate", "arguments": json.dumps({"expression": "6 * 7"})
+        }
+    }]}
+    session_path.write_text("".join(json.dumps(row) + "\n" for row in [
+        {"event": "run_started", "run_id": "crashed"},
+        {"event": "checkpoint", "run_id": "crashed", "step": 1, "tool_calls": 0, "messages": [
+            {"role": "system", "content": "system"}, {"role": "user", "content": "calculate"}, assistant_call,
+        ]},
+    ]), encoding="utf-8")
+
+    class FinishCore:
+        def complete(self, messages, profile, tools):
+            assert messages[-1]["role"] == "tool"
+            return ModelResult("done", [], {"role": "assistant", "content": "done"}, "fake")
+
+    events = list(Router(config, core=FinishCore()).run(SimpleNamespace(
+        content="", profile="medium", session_id="pending", system=None, metadata={}, max_steps=2, request_id="recovery",
+    )))
+    assert events[-1].status == "completed"
+    assert events[-1].metadata["tool_calls"] == 1
+    rows = [json.loads(line) for line in session_path.read_text(encoding="utf-8").splitlines()]
+    assert sum(row.get("event") == "tool" and row.get("name") == "calculator.evaluate" for row in rows) == 1
+
+
 def test_usage_tracking_can_be_disabled(tmp_path):
     config = json.loads(json.dumps(DEFAULT_CONFIG))
     config["router"]["session_dir"] = str(tmp_path)
