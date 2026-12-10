@@ -71,6 +71,8 @@ class Router:
             if not isinstance(server_config, dict):
                 raise ValueError("Each MCP server configuration must be an object")
             name = server_config.get("name")
+            if router_config.get("mcp_errlog") is not None:
+                server_config = {**server_config, "errlog": router_config["mcp_errlog"]}
             if not isinstance(name, str) or not name or "." in name:
                 raise ValueError("Each MCP server needs a non-empty name without dots")
             if server_config.get("status", "disabled") != "enabled":

@@ -2,6 +2,7 @@ from __future__ import annotations
 
 import argparse
 import json
+import os
 import sys
 from pathlib import Path
 from dataclasses import asdict
@@ -14,18 +15,21 @@ from .router import Router
 
 def main(argv: list[str] | None = None) -> int:
     parser = argparse.ArgumentParser(prog="yami", description="Run a Yami coding agent request")
-    parser.add_argument("prompt", nargs="?", help="Request text (omit to read JSON request from stdin)")
+    parser.add_argument("prompt", nargs="?", help="Request text (omit for interactive prompt or JSON stdin)")
     parser.add_argument("--config", help="JSON configuration path")
     parser.add_argument("--mcp-profile", help="Named MCP server profile from the project config/mcp-profiles directory")
     parser.add_argument("--list-tools", action="store_true", help="List available tools for the selected MCP profile and exit")
     parser.add_argument("--profile", choices=["fast", "medium", "hard"])
     parser.add_argument("--session", help="Session id; omitted creates a new session")
     parser.add_argument("--json", action="store_true", help="Print protocol events as JSONL")
+    parser.add_argument("--quiet-mcp", action="store_true", help="Hide MCP server diagnostic output")
     parser.add_argument("--usage", action="store_true", help="Show token usage totals stored in the session")
     parser.add_argument("--new-session", action="store_true", help="Start a fresh session instead of using configured session defaults")
     args = parser.parse_args(argv)
     try:
         config = load_config(args.config)
+        if args.quiet_mcp:
+            config.setdefault("router", {})["mcp_errlog"] = open(Path(os.devnull), "w", encoding="utf-8")
         if args.mcp_profile:
             profiles_dir = config.get("router", {}).get("mcp_profiles_dir", "config/mcp-profiles")
             profile_name = args.mcp_profile
@@ -69,9 +73,18 @@ def main(argv: list[str] | None = None) -> int:
                     close()
             return 0
         raw: dict[str, Any] = {}
-        if not args.prompt:
-            raw = json.load(sys.stdin)
-        content = args.prompt or raw.get("content")
+        prompt = args.prompt
+        if prompt is None:
+            if sys.stdin.isatty():
+                try:
+                    prompt = input("yami> ").strip()
+                except EOFError:
+                    return 0
+                if not prompt:
+                    return 0
+            else:
+                raw = json.load(sys.stdin)
+        content = prompt or raw.get("content")
         if not isinstance(content, str) or not content.strip():
             parser.error("a non-empty prompt or JSON stdin field 'content' is required")
         request = Request(

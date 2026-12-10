@@ -40,6 +40,67 @@ def test_custom_config_relative_paths_use_config_directory(monkeypatch, tmp_path
     assert config["router"]["mcp_cwd"] == str(config_dir)
 
 
+def test_cli_interactive_prompt_without_arguments(monkeypatch, capsys):
+    captured = {}
+
+    class FakeRouter:
+        def __init__(self, config):
+            pass
+
+        def run(self, request):
+            captured["content"] = request.content
+            yield Event("finished", status="completed", metadata={})
+
+    class InteractiveInput:
+        def isatty(self):
+            return True
+
+    monkeypatch.setattr(cli, "load_config", lambda path: {})
+    monkeypatch.setattr(cli, "Router", FakeRouter)
+    monkeypatch.setattr(cli.sys, "stdin", InteractiveInput())
+    monkeypatch.setattr("builtins.input", lambda prompt: " Приветик ")
+
+    assert cli.main([]) == 0
+    assert captured["content"] == "Приветик"
+    assert "[finished: completed]" in capsys.readouterr().out
+
+
+def test_cli_returns_cleanly_on_interactive_eof(monkeypatch):
+    class InteractiveInput:
+        def isatty(self):
+            return True
+
+    monkeypatch.setattr(cli, "load_config", lambda path: {})
+    monkeypatch.setattr(cli.sys, "stdin", InteractiveInput())
+    monkeypatch.setattr("builtins.input", lambda prompt: (_ for _ in ()).throw(EOFError()))
+
+    assert cli.main([]) == 0
+
+
+def test_cli_noninteractive_stdin_reads_json(monkeypatch, capsys):
+    captured = {}
+
+    class FakeRouter:
+        def __init__(self, config):
+            pass
+
+        def run(self, request):
+            captured["content"] = request.content
+            yield Event("finished", status="completed", metadata={})
+
+    class PipedInput:
+        def isatty(self):
+            return False
+
+    monkeypatch.setattr(cli, "load_config", lambda path: {})
+    monkeypatch.setattr(cli, "Router", FakeRouter)
+    monkeypatch.setattr(cli.sys, "stdin", PipedInput())
+    monkeypatch.setattr(cli.json, "load", lambda stream: {"content": "piped prompt"})
+
+    assert cli.main([]) == 0
+    assert captured["content"] == "piped prompt"
+
+
 def test_cli_prints_block_then_finished_json(monkeypatch, capsys):
     class FakeRouter:
         def __init__(self, config):

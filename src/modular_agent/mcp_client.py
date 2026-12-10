@@ -4,12 +4,17 @@ import asyncio
 import concurrent.futures
 import os
 import threading
+import logging
 from typing import Any
 
 from mcp import ClientSession, StdioServerParameters
 from mcp.client.stdio import stdio_client
 
 from .protocol import ToolSpec
+
+
+logger = logging.getLogger(__name__)
+_MCP_ERRLOG = open(os.devnull, "w", encoding="utf-8")
 
 
 class MCPServer:
@@ -64,7 +69,10 @@ class MCPServer:
         if self._closed:
             raise RuntimeError(f"MCP server {self.name!r} is closed")
         if self._session is None:
-            manager = stdio_client(self._server_parameters())
+            manager = stdio_client(
+                self._server_parameters(),
+                errlog=self.config.get("errlog", _MCP_ERRLOG),
+            )
             read_stream, write_stream = await manager.__aenter__()
             session = ClientSession(read_stream, write_stream)
             try:
