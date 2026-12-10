@@ -91,12 +91,18 @@ def main(argv: list[str] | None = None) -> int:
     parser.add_argument("--session", help="Session id; omitted creates a new session")
     parser.add_argument("--json", action="store_true", help="Print protocol events as JSONL")
     parser.add_argument("--quiet-mcp", action="store_true", help="Hide MCP server diagnostic output")
+    parser.add_argument("--safe-mode", action="store_true", help="Enable the router's additional safety instructions")
+    parser.add_argument("--no-safe-mode", action="store_true", help="Disable the router's additional safety instructions")
     parser.add_argument("--usage", action="store_true", help="Show token usage totals stored in the session")
     parser.add_argument("--new-session", action="store_true", help="Start a fresh session instead of using configured session defaults")
     parser.add_argument("--version", action="version", version="yami 0.1.0")
     args = parser.parse_args(argv)
     try:
         config = load_config(args.config)
+        if args.safe_mode and args.no_safe_mode:
+            raise ValueError("--safe-mode and --no-safe-mode cannot be used together")
+        if args.safe_mode or args.no_safe_mode:
+            config.setdefault("router", {})["safe_mode"] = args.safe_mode
         if args.quiet_mcp:
             config.setdefault("router", {})["mcp_errlog"] = open(Path(os.devnull), "w", encoding="utf-8")
         if args.mcp_profile:

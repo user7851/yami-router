@@ -140,6 +140,61 @@ def test_unanswered_tool_call_is_resumed_once_from_checkpoint(tmp_path):
     assert sum(row.get("event") == "tool" and row.get("name") == "calculator.evaluate" for row in rows) == 1
 
 
+def test_router_stops_repeated_identical_tool_calls_and_logs_the_block(tmp_path):
+    class RepeatingCore:
+        calls = 0
+
+        def complete(self, messages, profile, tools):
+            self.calls += 1
+            call_id = f"call-{self.calls}"
+            message = {"role": "assistant", "content": None, "tool_calls": [{
+                "id": call_id,
+                "type": "function",
+                "function": {"name": "calculator.evaluate", "arguments": json.dumps({"expression": "6 * 7"})},
+            }]}
+            return ModelResult(None, [ToolCall(call_id, "calculator.evaluate", {"expression": "6 * 7"})], message, "fake-model")
+
+    config = json.loads(json.dumps(DEFAULT_CONFIG))
+    config["router"]["session_dir"] = str(tmp_path)
+    config["router"]["modules"] = ["calculator"]
+    router = Router(config, core=RepeatingCore())
+    events = list(router.run(SimpleNamespace(
+        content="calculate", profile="medium", session_id="repeat", system=None,
+        metadata={}, max_steps=5, request_id="repeat",
+    )))
+
+    assert events[-1].status == "repeated_tool_call"
+    assert events[-1].metadata["tool_calls"] == 1
+    rows = [json.loads(line) for line in (tmp_path / "repeat.jsonl").read_text(encoding="utf-8").splitlines()]
+    tools = [row for row in rows if row.get("event") == "tool"]
+    blocked = [row for row in rows if row.get("event") == "tool_call_blocked"]
+    assert len(tools) == 1
+    assert tools[0]["tool_call_id"] == "call-1"
+    assert "duration_seconds" in tools[0]
+    assert blocked[0]["tool_call_id"] == "call-2"
+    assert blocked[0]["reason"] == "repeated_identical_call"
+
+
+def test_router_safe_mode_is_opt_in(tmp_path):
+    class CaptureSystemCore:
+        def complete(self, messages, profile, tools):
+            self.system = messages[0]["content"]
+            return ModelResult("done", [], {"role": "assistant", "content": "done"}, "fake")
+
+    config = json.loads(json.dumps(DEFAULT_CONFIG))
+    config["router"]["session_dir"] = str(tmp_path)
+    core = CaptureSystemCore()
+    list(Router(config, core=core).run(SimpleNamespace(
+        content="hello", profile="medium", session_id="safe-off", system=None, metadata={}, max_steps=1, request_id="off",
+    )))
+    assert "Safety mode is enabled" not in core.system
+    config["router"]["safe_mode"] = True
+    list(Router(config, core=core).run(SimpleNamespace(
+        content="hello", profile="medium", session_id="safe-on", system=None, metadata={}, max_steps=1, request_id="on",
+    )))
+    assert "Safety mode is enabled" in core.system
+
+
 def test_usage_tracking_can_be_disabled(tmp_path):
     config = json.loads(json.dumps(DEFAULT_CONFIG))
     config["router"]["session_dir"] = str(tmp_path)

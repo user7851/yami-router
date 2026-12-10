@@ -29,6 +29,8 @@ DEFAULT_CONFIG: dict[str, Any] = {
         },
         "max_steps": 32,
         "max_tool_calls": 128,
+        "max_repeated_tool_calls": 1,
+        "safe_mode": False,
         "max_runtime_seconds": 1800,
         "usage_tracking": True,
         "modules": [],

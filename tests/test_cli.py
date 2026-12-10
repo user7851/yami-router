@@ -178,6 +178,28 @@ def test_cli_prints_block_then_finished_json(monkeypatch, capsys):
     assert rows[-1]["status"] == "completed"
 
 
+def test_cli_safe_mode_flag_configures_router(monkeypatch):
+    captured = {}
+
+    class FakeRouter:
+        def __init__(self, config):
+            captured["safe_mode"] = config["router"]["safe_mode"]
+
+        def run(self, request):
+            yield Event("finished", status="completed", metadata={})
+
+        def close(self):
+            pass
+
+    monkeypatch.setattr(cli, "load_config", lambda path: {"router": {"safe_mode": False}})
+    monkeypatch.setattr(cli, "Router", FakeRouter)
+
+    assert cli.main(["hello", "--safe-mode"]) == 0
+    assert captured["safe_mode"] is True
+    assert cli.main(["hello", "--no-safe-mode"]) == 0
+    assert captured["safe_mode"] is False
+
+
 def test_cli_uses_configured_session_default(monkeypatch, tmp_path):
     captured = {}
 
