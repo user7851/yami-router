@@ -85,7 +85,7 @@ def main(argv: list[str] | None = None) -> int:
     parser = argparse.ArgumentParser(prog="yami", description="Run a Yami coding agent request")
     parser.add_argument("prompt", nargs="?", help="Request text (omit for interactive prompt or JSON stdin)")
     parser.add_argument("--config", help="JSON configuration path")
-    parser.add_argument("--mcp-profile", help="Named MCP server profile from the project mcp-profiles directory")
+    parser.add_argument("--mcp-profile", help="Named MCP module set from modules.json")
     parser.add_argument("--list-tools", action="store_true", help="List available tools for the selected MCP profile and exit")
     parser.add_argument("--profile", choices=["fast", "medium", "hard"])
     parser.add_argument("--session", help="Session id; omitted creates a new session")
@@ -106,11 +106,10 @@ def main(argv: list[str] | None = None) -> int:
         if args.quiet_mcp:
             config.setdefault("router", {})["mcp_errlog"] = open(Path(os.devnull), "w", encoding="utf-8")
         if args.mcp_profile:
-            profiles_dir = config.get("router", {}).get("mcp_profiles_dir", "mcp-profiles")
             profile_name = args.mcp_profile
             if Path(profile_name).name != profile_name or profile_name in (".", ".."):
                 raise ValueError("MCP profile must be a simple profile name")
-            config.setdefault("router", {})["mcp_config"] = str(Path(profiles_dir) / f"{profile_name}.json")
+            config.setdefault("router", {})["mcp_profile"] = profile_name
         router_defaults = config.get("router", {}).get("defaults", {})
         default_session = router_defaults.get("session_id")
         session_id = args.session or (None if args.new_session else default_session)

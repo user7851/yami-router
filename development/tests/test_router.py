@@ -151,6 +151,61 @@ def test_unanswered_tool_call_is_resumed_once_from_checkpoint(tmp_path):
     assert sum(row.get("event") == "tool" and row.get("name") == "calculator.evaluate" for row in rows) == 1
 
 
+def test_tool_retries_default_to_zero_and_can_be_set_by_module():
+    class FlakyModule:
+        def __init__(self):
+            self.calls = 0
+
+        def tools(self):
+            from modular_agent.contracts.protocol import ToolSpec
+            return [ToolSpec("flaky.run", "Run", {"type": "object", "properties": {}})]
+
+        def execute(self, name, arguments):
+            self.calls += 1
+            if self.calls < 3:
+                raise RuntimeError("temporary failure")
+            return {"ok": True}
+
+    config = json.loads(json.dumps(DEFAULT_CONFIG))
+    module = FlakyModule()
+    router = Router(config, core=FakeCore())
+    router.modules["flaky"] = module
+
+    assert router._execute_tool("flaky.run", {}) == {"error": "temporary failure"}
+    assert module.calls == 1
+
+    config["router"]["tool_retries"] = {"default": 0, "by_module": {"flaky": 2}}
+    assert router._execute_tool("flaky.run", {}) == {"ok": True}
+    assert module.calls == 3
+
+
+def test_tool_retry_policy_can_override_by_error_type_and_report_exhaustion():
+    class BrokenModule:
+        def __init__(self):
+            self.calls = 0
+
+        def tools(self):
+            from modular_agent.contracts.protocol import ToolSpec
+            return [ToolSpec("broken.run", "Run", {"type": "object", "properties": {}})]
+
+        def execute(self, name, arguments):
+            self.calls += 1
+            raise ValueError("bad input")
+
+    config = json.loads(json.dumps(DEFAULT_CONFIG))
+    config["router"]["tool_retries"] = {
+        "default": 3,
+        "by_error": {"ValueError": 1},
+        "by_module": {"broken": {"default": 2}},
+    }
+    module = BrokenModule()
+    router = Router(config, core=FakeCore())
+    router.modules["broken"] = module
+
+    assert router._execute_tool("broken.run", {}) == {"error": "bad input"}
+    assert module.calls == 2
+
+
 def test_router_stops_repeated_identical_tool_calls_and_logs_the_block(tmp_path):
     class RepeatingCore:
         calls = 0
@@ -272,6 +327,52 @@ def test_manifest_is_authoritative_for_python_module_loading(monkeypatch, caplog
 
     assert "calculator" not in router.modules
     assert "not declared in the manifest" in caplog.text
+
+
+def test_module_catalog_loads_builtin_implementation_and_visibility(tmp_path):
+    catalog = {
+        "version": 1,
+        "modules": [
+            {"name": "calculator", "kind": "python", "enabled": True,
+             "visibility": "on_demand", "implementation": "modular_agent.tools.calculator:CalculatorModule",
+             "description": "Arithmetic"},
+        ],
+        "profiles": {},
+    }
+    catalog_path = tmp_path / "modules.json"
+    catalog_path.write_text(json.dumps(catalog), encoding="utf-8")
+    config = json.loads(json.dumps(DEFAULT_CONFIG))
+    config["router"].update({"mcp_catalog": str(catalog_path), "mcp_config": None,
+                              "mcp_cwd": str(tmp_path), "manifest_data": {}})
+
+    router = Router(config, core=FakeCore())
+
+    assert "calculator" in router.modules
+    names = {tool.name for tool in router._available_tools()}
+    assert "calculator.evaluate" not in names
+    assert any(item["name"] == "calculator" for item in router._module_catalog())
+    assert "calculator.evaluate" in {item["name"] for item in router._discover_module_tools("calculator")["tools"]}
+    assert "calculator.evaluate" in {tool.name for tool in router._available_tools()}
+    router.close()
+
+
+def test_catalog_visibility_always_exposes_builtin_tools(tmp_path):
+    catalog = {
+        "version": 1,
+        "modules": [{"name": "calculator", "kind": "python", "enabled": True,
+                     "visibility": "always", "implementation": "modular_agent.tools.calculator:CalculatorModule"}],
+        "profiles": {},
+    }
+    catalog_path = tmp_path / "modules.json"
+    catalog_path.write_text(json.dumps(catalog), encoding="utf-8")
+    config = json.loads(json.dumps(DEFAULT_CONFIG))
+    config["router"].update({"mcp_catalog": str(catalog_path), "mcp_config": None,
+                              "mcp_cwd": str(tmp_path), "manifest_data": {}})
+
+    router = Router(config, core=FakeCore())
+
+    assert "calculator.evaluate" in {tool.name for tool in router._available_tools()}
+    router.close()
 
 
 def test_module_load_failure_does_not_prevent_other_modules_from_loading(monkeypatch, caplog):

@@ -18,12 +18,13 @@ def test_default_config_paths_are_relative_to_installed_project(monkeypatch, tmp
     monkeypatch.chdir(tmp_path)
     monkeypatch.delenv("MODAGENT_CONFIG", raising=False)
     monkeypatch.setattr(config_module, "project_root", lambda: project)
-    (project / "mcp.json").write_text('{"servers": []}', encoding="utf-8")
+    (project / "modules.json").write_text('{"version": 1, "modules": [], "profiles": {}}', encoding="utf-8")
 
     config = load_config()
     root = project
 
-    assert config["router"]["mcp_config"] == str(root / "mcp.json")
+    assert config["router"]["mcp_config"] is None
+    assert config["router"]["mcp_catalog"] == str(root / "modules.json")
     assert config["router"]["mcp_profiles_dir"] == str(root / "mcp-profiles")
     assert config["router"]["session_dir"] == str(root / "data" / "sessions")
     assert config["router"]["mcp_cwd"] == str(root)
@@ -38,13 +39,14 @@ def test_manifest_supplies_routes_mcp_and_session_paths(monkeypatch, tmp_path):
     (project / "agent.manifest.json").write_text(json.dumps({
         "version": 1,
         "modules": [],
-        "mcp": {"default_config": "profiles/default.json", "profiles_dir": "profiles/custom"},
+        "mcp": {"catalog": "modules.json", "default_config": "profiles/default.json", "profiles_dir": "profiles/custom"},
         "paths": {"sessions": "state/sessions", "memory": "data/memory", "context": "data/context", "prompts": "prompts"},
         "routes": [{"type": "answer", "to": "caller"}],
     }), encoding="utf-8")
 
     config = load_config(project / "agent.config.json")
 
+    assert config["router"]["mcp_catalog"] == str(project / "modules.json")
     assert config["router"]["mcp_config"] == str(project / "profiles" / "default.json")
     assert config["router"]["mcp_profiles_dir"] == str(project / "profiles" / "custom")
     assert config["router"]["session_dir"] == str(project / "state" / "sessions")
@@ -84,6 +86,76 @@ def test_rejects_invalid_manifest_module_visibility(monkeypatch, tmp_path):
     }), encoding="utf-8")
 
     with pytest.raises(ValueError, match="Invalid visibility"):
+        load_config(project / "agent.config.json")
+
+
+def test_rejects_invalid_module_catalog(monkeypatch, tmp_path):
+    project = tmp_path / "project"
+    project.mkdir()
+    monkeypatch.delenv("MODAGENT_CONFIG", raising=False)
+    monkeypatch.setattr(config_module, "project_root", lambda: project)
+    (project / "modules.json").write_text(json.dumps({
+        "version": 1,
+        "modules": [
+            {"name": "duplicate", "kind": "mcp"},
+            {"name": "duplicate", "kind": "mcp"},
+        ],
+    }), encoding="utf-8")
+    (project / "agent.manifest.json").write_text(json.dumps({
+        "version": 1,
+        "mcp": {"catalog": "modules.json"},
+    }), encoding="utf-8")
+
+    with pytest.raises(ValueError, match="Duplicate module catalog name"):
+        load_config(project / "agent.config.json")
+
+
+def test_rejects_invalid_module_catalog_visibility(monkeypatch, tmp_path):
+    project = tmp_path / "project"
+    project.mkdir()
+    monkeypatch.delenv("MODAGENT_CONFIG", raising=False)
+    monkeypatch.setattr(config_module, "project_root", lambda: project)
+    (project / "modules.json").write_text(json.dumps({
+        "version": 1,
+        "modules": [{"name": "files", "kind": "mcp", "visibility": "sometimes"}],
+    }), encoding="utf-8")
+    (project / "agent.manifest.json").write_text(json.dumps({
+        "version": 1, "mcp": {"catalog": "modules.json"},
+    }), encoding="utf-8")
+
+    with pytest.raises(ValueError, match="Invalid visibility"):
+        load_config(project / "agent.config.json")
+
+
+def test_rejects_invalid_module_catalog_profile_visibility(monkeypatch, tmp_path):
+    project = tmp_path / "project"
+    project.mkdir()
+    monkeypatch.delenv("MODAGENT_CONFIG", raising=False)
+    monkeypatch.setattr(config_module, "project_root", lambda: project)
+    (project / "modules.json").write_text(json.dumps({
+        "version": 1,
+        "modules": [{"name": "files", "kind": "mcp"}],
+        "profiles": {"development": {"modules": {"files": {"visibility": "sometimes"}}}},
+    }), encoding="utf-8")
+    (project / "agent.manifest.json").write_text(json.dumps({
+        "version": 1, "mcp": {"catalog": "modules.json"},
+    }), encoding="utf-8")
+
+    with pytest.raises(ValueError, match="Invalid profile visibility"):
+        load_config(project / "agent.config.json")
+
+
+def test_rejects_invalid_module_catalog_profile_name(monkeypatch, tmp_path):
+    project = tmp_path / "project"
+    project.mkdir()
+    monkeypatch.delenv("MODAGENT_CONFIG", raising=False)
+    monkeypatch.setattr(config_module, "project_root", lambda: project)
+    (project / "agent.manifest.json").write_text(json.dumps({
+        "version": 1,
+        "profiles": {"../outside": {"modules": {}}},
+    }), encoding="utf-8")
+
+    with pytest.raises(ValueError, match="Invalid module catalog profile name"):
         load_config(project / "agent.config.json")
 
 

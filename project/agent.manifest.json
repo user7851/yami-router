@@ -1,39 +1,7 @@
 {
   "version": 1,
-  "modules": [
-    {
-      "name": "answer",
-      "kind": "output",
-      "description": "Deliver a completed answer block to the calling program.",
-      "visibility": "always",
-      "enabled": true,
-      "implementation": "caller"
-    },
-    {
-      "name": "filesystem",
-      "kind": "mcp",
-      "description": "Read and manage files in the configured workspace.",
-      "visibility": "on_demand",
-      "enabled": true
-    },
-    {
-      "name": "shell",
-      "kind": "mcp",
-      "description": "Run explicitly configured shell operations.",
-      "visibility": "on_demand",
-      "enabled": true
-    },
-    {
-      "name": "calculator",
-      "kind": "python",
-      "description": "Evaluate basic arithmetic.",
-      "visibility": "on_demand",
-      "enabled": false
-    }
-  ],
   "mcp": {
-    "default_config": "mcp.json",
-    "profiles_dir": "mcp-profiles"
+    "catalog": "modules.json"
   },
   "paths": {
     "sessions": "data/sessions",

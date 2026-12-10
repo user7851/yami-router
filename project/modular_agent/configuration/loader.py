@@ -37,12 +37,16 @@ DEFAULT_CONFIG: dict[str, Any] = {
         "max_steps": 32,
         "max_tool_calls": 128,
         "max_repeated_tool_calls": 1,
+        "tool_retries": {"default": 0, "by_error": {}, "by_module": {}},
         "safe_mode": False,
         "max_runtime_seconds": 1800,
         "usage_tracking": True,
         "modules": [],
         "manifest": "agent.manifest.json",
-        "mcp_config": "mcp.json",
+        "mcp_catalog": None,
+        "mcp_profile": None,
+        "mcp_overrides": {},
+        "mcp_config": None,
         "mcp_profiles_dir": "mcp-profiles",
         "routes": [{"type": "answer", "to": "caller"}],
         "session_dir": "./data/sessions",
@@ -106,17 +110,25 @@ def load_config(path: str | Path | None = None) -> dict[str, Any]:
         manifest = loaded_manifest
     if manifest.get("version", 1) != 1:
         raise ValueError(f"Unsupported manifest version: {manifest.get('version')!r}")
-    _validate_manifest(manifest)
+    _validate_manifest(manifest, base_dir)
     router["manifest_path"] = str(manifest_path.resolve())
     router["manifest_data"] = manifest
     if "routes" not in user_router and isinstance(manifest.get("routes"), list):
         router["routes"] = manifest["routes"]
     mcp = manifest.get("mcp", {})
     if isinstance(mcp, dict):
+        if not user_router.get("mcp_catalog") and isinstance(mcp.get("catalog"), str):
+            router["mcp_catalog"] = mcp["catalog"]
         if "mcp_config" not in user_router and isinstance(mcp.get("default_config"), str):
             router["mcp_config"] = mcp["default_config"]
+        elif "mcp_config" not in user_router and router.get("mcp_catalog"):
+            router["mcp_config"] = None
         if "mcp_profiles_dir" not in user_router and isinstance(mcp.get("profiles_dir"), str):
             router["mcp_profiles_dir"] = mcp["profiles_dir"]
+    if not router.get("mcp_catalog") and not user_router.get("mcp_config") and (base_dir / "modules.json").is_file():
+        router["mcp_catalog"] = "modules.json"
+    if isinstance(user_router.get("mcp_overrides"), dict):
+        router["mcp_overrides"] = user_router["mcp_overrides"]
     paths = manifest.get("paths", {})
     if isinstance(paths, dict):
         path_keys = {"sessions": "session_dir", "memory": "memory_dir", "context": "context_dir", "prompts": "prompts_dir"}
@@ -129,22 +141,41 @@ def load_config(path: str | Path | None = None) -> dict[str, Any]:
                     router[config_key] = value
         router["manifest_paths"] = resolved_paths
     router["mcp_cwd"] = str(base_dir.resolve())
-    for key in ("manifest", "manifest_path", "mcp_config", "mcp_profiles_dir", "session_dir", "memory_dir", "context_dir", "prompts_dir"):
+    for key in ("manifest", "manifest_path", "mcp_catalog", "mcp_config", "mcp_profiles_dir", "session_dir", "memory_dir", "context_dir", "prompts_dir"):
         value = router.get(key)
         if isinstance(value, str) and value and not Path(value).is_absolute():
             router[key] = str((base_dir / value).resolve())
     router["manifest_data"] = manifest
+    catalog_path_value = router.get("mcp_catalog")
+    if isinstance(catalog_path_value, str) and catalog_path_value:
+        catalog_path = Path(catalog_path_value)
+        if not catalog_path.is_absolute():
+            catalog_path = base_dir / catalog_path
+        if catalog_path.is_file():
+            try:
+                with catalog_path.open("r", encoding="utf-8") as handle:
+                    catalog = json.load(handle)
+            except (OSError, json.JSONDecodeError) as error:
+                raise ValueError(f"Could not read module catalog {catalog_path}: {error}") from error
+            _validate_module_catalog(catalog)
+            router["module_catalog_data"] = catalog
+        else:
+            router["module_catalog_data"] = {}
+    else:
+        router["module_catalog_data"] = {}
     return config
 
 
-def _validate_manifest(manifest: dict[str, Any]) -> None:
+def _validate_manifest(manifest: dict[str, Any], base_dir: Path | None = None) -> None:
+    if base_dir is None:
+        base_dir = project_root()
     if "version" in manifest and (not isinstance(manifest["version"], int) or isinstance(manifest["version"], bool)):
         raise ValueError("Manifest 'version' must be an integer")
-    modules = manifest.get("modules", [])
-    if not isinstance(modules, list):
+    allowed_modules = manifest.get("modules", [])
+    if not isinstance(allowed_modules, list):
         raise ValueError("Manifest 'modules' must be a list")
     names: set[str] = set()
-    for module in modules:
+    for module in allowed_modules:
         if not isinstance(module, dict):
             raise ValueError("Each manifest module must be an object")
         name = module.get("name")
@@ -166,7 +197,7 @@ def _validate_manifest(manifest: dict[str, Any]) -> None:
             raise ValueError(f"Manifest module {name!r} enabled must be a boolean")
         if "tools" in module and (not isinstance(module["tools"], list) or not all(isinstance(tool, str) for tool in module["tools"])):
             raise ValueError(f"Manifest module {name!r} tools must be a list of names")
-    for key in ("mcp", "paths"):
+    for key in ("mcp", "paths", "profiles"):
         if key in manifest and not isinstance(manifest[key], dict):
             raise ValueError(f"Manifest '{key}' must be an object")
     if "routes" in manifest and not isinstance(manifest["routes"], list):
@@ -175,12 +206,73 @@ def _validate_manifest(manifest: dict[str, Any]) -> None:
         if not isinstance(route, dict) or not isinstance(route.get("type"), str) or not isinstance(route.get("to"), str):
             raise ValueError("Each manifest route needs string 'type' and 'to' fields")
     mcp = manifest.get("mcp", {})
-    for key in ("default_config", "profiles_dir"):
+    for key in ("catalog", "default_config", "profiles_dir"):
         if key in mcp and not isinstance(mcp[key], str):
             raise ValueError(f"Manifest mcp.{key} must be a string")
+    catalog_profiles = manifest.get("profiles", {})
+    if not isinstance(catalog_profiles, dict):
+        raise ValueError("Manifest 'profiles' must be an object")
+    for name, profile in catalog_profiles.items():
+        if not isinstance(name, str) or not name or Path(name).name != name or name in (".", ".."):
+            raise ValueError(f"Invalid module catalog profile name: {name!r}")
+        if not isinstance(profile, dict) or not isinstance(profile.get("modules", {}), dict):
+            raise ValueError(f"Invalid module catalog profile: {name!r}")
     for key, value in manifest.get("paths", {}).items():
         if not isinstance(key, str) or not isinstance(value, str):
             raise ValueError("Manifest path names and values must be strings")
+
+
+def _validate_module_catalog(catalog: Any) -> None:
+    if not isinstance(catalog, dict) or catalog.get("version") != 1:
+        raise ValueError("Module catalog must be an object with version 1")
+    modules = catalog.get("modules", [])
+    if not isinstance(modules, list):
+        raise ValueError("Module catalog 'modules' must be a list")
+    names: set[str] = set()
+    for module in modules:
+        if not isinstance(module, dict):
+            raise ValueError("Each module catalog entry must be an object")
+        name = module.get("name")
+        if not isinstance(name, str) or not name or Path(name).name != name or "." in name:
+            raise ValueError(f"Invalid module catalog name: {name!r}")
+        if name in names:
+            raise ValueError(f"Duplicate module catalog name: {name!r}")
+        names.add(name)
+        if module.get("kind") not in ("mcp", "python", "legacy", "output"):
+            raise ValueError(f"Invalid module catalog kind for {name!r}")
+        if "enabled" in module and not isinstance(module["enabled"], bool):
+            raise ValueError(f"Module catalog enabled flag for {name!r} must be a boolean")
+        if module.get("visibility", "on_demand") not in ("always", "on_demand", "hidden"):
+            raise ValueError(f"Invalid visibility for module {name!r}")
+        if "description" in module and not isinstance(module["description"], str):
+            raise ValueError(f"Module catalog description for {name!r} must be a string")
+        if "implementation" in module and (not isinstance(module["implementation"], str) or not module["implementation"]):
+            raise ValueError(f"Module catalog implementation for {name!r} must be a non-empty string")
+        if "tools" in module and (not isinstance(module["tools"], list) or not all(isinstance(tool, str) for tool in module["tools"])):
+            raise ValueError(f"Module catalog tools for {name!r} must be a list of names")
+        if "config" in module and not isinstance(module["config"], dict):
+            raise ValueError(f"Module catalog config for {name!r} must be an object")
+        if "config_file" in module and (not isinstance(module["config_file"], str) or not module["config_file"]):
+            raise ValueError(f"Module catalog config_file for {name!r} must be a non-empty string")
+    profiles = catalog.get("profiles", {})
+    if not isinstance(profiles, dict):
+        raise ValueError("Module catalog 'profiles' must be an object")
+    for name, profile in profiles.items():
+        if not isinstance(name, str) or not name or Path(name).name != name or name in (".", ".."):
+            raise ValueError(f"Invalid module catalog profile name: {name!r}")
+        if not isinstance(profile, dict) or not isinstance(profile.get("modules", {}), dict):
+            raise ValueError(f"Invalid module catalog profile: {name!r}")
+        for module_name, override in profile.get("modules", {}).items():
+            if module_name not in names or not isinstance(override, dict):
+                raise ValueError(f"Invalid override for module {module_name!r} in profile {name!r}")
+            if "enabled" in override and not isinstance(override["enabled"], bool):
+                raise ValueError(f"Profile enabled flag for module {module_name!r} must be a boolean")
+            if "visibility" in override and override["visibility"] not in ("always", "on_demand", "hidden"):
+                raise ValueError(f"Invalid profile visibility for module {module_name!r}")
+            if "config" in override and not isinstance(override["config"], dict):
+                raise ValueError(f"Profile config for module {module_name!r} must be an object")
+    if "modules" in catalog and any("config" in module and "config_file" in module for module in modules):
+        raise ValueError("A module cannot define both inline config and config_file")
 
 
 def _merge(default: dict[str, Any], override: dict[str, Any]) -> dict[str, Any]:

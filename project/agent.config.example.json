@@ -21,11 +21,16 @@
     },
     "max_steps": 32,
     "max_tool_calls": 128,
+    "tool_retries": {
+      "default": 0,
+      "by_error": {},
+      "by_module": {}
+    },
     "max_runtime_seconds": 1800,
     "usage_tracking": true,
     "modules": [],
     "manifest": "agent.manifest.json",
-    "mcp_config": "mcp.json",
+    "mcp_catalog": "modules.json",
     "block_type": "answer",
     "routes": [
       {"type": "answer", "to": "caller"}
