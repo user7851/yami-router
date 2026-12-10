@@ -51,3 +51,6 @@ class ModelResult:
     tool_calls: list[ToolCall]
     assistant_message: dict[str, Any]
     model: str
+    input_tokens: int | None = None
+    output_tokens: int | None = None
+    total_tokens: int | None = None

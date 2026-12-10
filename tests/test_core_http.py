@@ -45,7 +45,18 @@ class Handler(BaseHTTPRequestHandler):
 
 
 def test_router_completes_http_tool_call_cycle(tmp_path, monkeypatch):
-    Handler.responses = []
+    Handler.responses = [
+        {"choices": [{"message": {
+            "role": "assistant",
+            "content": None,
+            "tool_calls": [{"id": "call1", "type": "function", "function": {
+                "name": "calculator.evaluate",
+                "arguments": json.dumps({"expression": "6 * 7"}),
+            }}],
+        }}], "usage": {"prompt_tokens": 20, "completion_tokens": 4, "total_tokens": 24}},
+        {"choices": [{"message": {"role": "assistant", "content": "42"}}],
+         "usage": {"prompt_tokens": 30, "completion_tokens": 2, "total_tokens": 32}},
+    ]
     server = HTTPServer(("127.0.0.1", 0), Handler)
     thread = threading.Thread(target=server.serve_forever, daemon=True)
     thread.start()
@@ -65,6 +76,7 @@ def test_router_completes_http_tool_call_cycle(tmp_path, monkeypatch):
         assert [event.event for event in events] == ["block", "finished"]
         assert events[0].block.content == "42"
         assert events[1].status == "completed"
+        assert events[1].metadata["usage"] == {"input_tokens": 50, "output_tokens": 6, "total_tokens": 56}
         rows = [json.loads(line) for line in (tmp_path / "http-cycle.jsonl").read_text(encoding="utf-8").splitlines()]
         assert any(row["event"] == "tool" and row["name"] == "calculator.evaluate" and row["result"] == {"result": 42} for row in rows)
         assert Handler.seen["body"]["messages"][-2]["role"] == "assistant"
@@ -150,7 +162,10 @@ def test_core_sends_tool_schema_for_function_calling(monkeypatch):
 
 
 def test_core_calls_openai_compatible_api(monkeypatch):
-    Handler.responses = [{"choices": [{"message": {"role": "assistant", "content": "ok"}}]}]
+    Handler.responses = [{
+        "choices": [{"message": {"role": "assistant", "content": "ok"}}],
+        "usage": {"prompt_tokens": 12, "completion_tokens": 5, "total_tokens": 17},
+    }]
     server = HTTPServer(("127.0.0.1", 0), Handler)
     thread = threading.Thread(target=server.serve_forever, daemon=True)
     thread.start()
@@ -165,6 +180,7 @@ def test_core_calls_openai_compatible_api(monkeypatch):
         })
         result = core.complete([{"role": "user", "content": "hi"}], "fast", [])
         assert result.content == "ok"
+        assert (result.input_tokens, result.output_tokens, result.total_tokens) == (12, 5, 17)
         assert Handler.seen["path"] == "/v1/chat/completions"
         assert Handler.seen["auth"] == "Bearer test-secret"
         assert Handler.seen["body"]["model"] == "demo"

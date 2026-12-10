@@ -115,6 +115,15 @@ class OpenAICompatibleCore:
                                 "function": {"name": name, "arguments": json.dumps(arguments, ensure_ascii=False)},
                             }]}
                             message["content"] = None
-            return ModelResult(content=message.get("content"), tool_calls=calls, assistant_message=message, model=model)
+            usage = data.get("usage") or {}
+            return ModelResult(
+                content=message.get("content"),
+                tool_calls=calls,
+                assistant_message=message,
+                model=model,
+                input_tokens=usage.get("prompt_tokens", usage.get("input_tokens")),
+                output_tokens=usage.get("completion_tokens", usage.get("output_tokens")),
+                total_tokens=usage.get("total_tokens"),
+            )
         except (KeyError, IndexError, TypeError, json.JSONDecodeError) as error:
             raise ModelError(f"Unexpected OpenAI-compatible response: {error}") from error
