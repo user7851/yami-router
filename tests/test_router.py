@@ -43,6 +43,17 @@ def test_router_dispatches_tool_emits_block_and_finished(tmp_path):
     assert rows[-1]["event"] == "finished"
 
 
+def test_usage_tracking_can_be_disabled(tmp_path):
+    config = json.loads(json.dumps(DEFAULT_CONFIG))
+    config["router"]["session_dir"] = str(tmp_path)
+    config["router"]["usage_tracking"] = False
+    request = SimpleNamespace(content="hello", profile="medium", session_id="no-usage", system=None, metadata={}, max_steps=3, request_id="no-usage")
+    events = list(Router(config, core=FakeCore()).run(request))
+    rows = [json.loads(line) for line in (tmp_path / "no-usage.jsonl").read_text(encoding="utf-8").splitlines()]
+    assert "usage" not in events[-1].metadata
+    assert not any(row["event"] == "model_usage" for row in rows)
+
+
 def test_router_stops_at_total_tool_call_limit(tmp_path):
     class ManyCallsCore:
         def complete(self, messages, profile, tools):

@@ -109,18 +109,19 @@ class Router:
                 available = self._available_tools()
                 result = self.core.complete(messages, profile, available)
                 metadata["model"] = result.model
-                usage = metadata.setdefault("usage", {"input_tokens": 0, "output_tokens": 0, "total_tokens": 0})
-                for key, value in (("input_tokens", result.input_tokens), ("output_tokens", result.output_tokens), ("total_tokens", result.total_tokens)):
-                    if value is not None:
-                        usage[key] += value
-                self._record(session_id, {
-                    "event": "model_usage",
-                    "run_id": run_id,
-                    "model": result.model,
-                    "input_tokens": result.input_tokens,
-                    "output_tokens": result.output_tokens,
-                    "total_tokens": result.total_tokens,
-                })
+                if router_config.get("usage_tracking", True):
+                    usage = metadata.setdefault("usage", {"input_tokens": 0, "output_tokens": 0, "total_tokens": 0})
+                    for key, value in (("input_tokens", result.input_tokens), ("output_tokens", result.output_tokens), ("total_tokens", result.total_tokens)):
+                        if value is not None:
+                            usage[key] += value
+                    self._record(session_id, {
+                        "event": "model_usage",
+                        "run_id": run_id,
+                        "model": result.model,
+                        "input_tokens": result.input_tokens,
+                        "output_tokens": result.output_tokens,
+                        "total_tokens": result.total_tokens,
+                    })
                 if result.content:
                     block = Block(router_config.get("block_type", "answer"), result.content, {"run_id": run_id, "session_id": session_id})
                     self._record(session_id, {"event": "block", "block": self._block_json(block)})
