@@ -48,6 +48,17 @@ def project_root() -> Path:
     return source.parents[1]
 
 
+def _load_project_env(path: Path) -> None:
+    if not path.is_file():
+        return
+    for line in path.read_text(encoding="utf-8").splitlines():
+        entry = line.strip()
+        if not entry or entry.startswith("#") or "=" not in entry:
+            continue
+        key, value = entry.removeprefix("export ").split("=", 1)
+        os.environ.setdefault(key.strip(), value.strip().strip("\"'").strip())
+
+
 def load_config(path: str | Path | None = None) -> dict[str, Any]:
     configured_path = path if path is not None else os.environ.get("MODAGENT_CONFIG")
     if configured_path is None:
@@ -56,6 +67,9 @@ def load_config(path: str | Path | None = None) -> dict[str, Any]:
     else:
         file = Path(configured_path).expanduser().resolve()
         base_dir = file.parent
+    env_file = base_dir / ".env"
+    if env_file == project_root() / ".env":
+        _load_project_env(env_file)
     user: dict[str, Any] = {}
     if file.exists():
         with file.open("r", encoding="utf-8") as handle:

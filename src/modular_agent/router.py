@@ -77,8 +77,12 @@ class Router:
                 raise ValueError("Each MCP server needs a non-empty name without dots")
             if server_config.get("status", "disabled") != "enabled":
                 continue
-            if not server_config.get("cwd") and router_config.get("mcp_cwd"):
-                server_config = {**server_config, "cwd": router_config["mcp_cwd"]}
+            mcp_cwd = router_config.get("mcp_cwd")
+            server_cwd = server_config.get("cwd")
+            if mcp_cwd and isinstance(server_cwd, str) and server_cwd and not Path(server_cwd).is_absolute():
+                server_config = {**server_config, "cwd": str((Path(mcp_cwd) / server_cwd).resolve())}
+            elif not server_cwd and mcp_cwd:
+                server_config = {**server_config, "cwd": mcp_cwd}
             transport = server_config.get("transport", "stdio")
             if transport != "stdio":
                 raise ValueError(f"Unsupported MCP transport {transport!r} for server {name!r}")

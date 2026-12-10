@@ -65,6 +65,29 @@ def test_router_supplies_project_cwd_to_mcp_servers(monkeypatch, tmp_path):
     assert captured["config"]["cwd"] == str(tmp_path)
 
 
+def test_router_resolves_relative_mcp_cwd_against_project(monkeypatch, tmp_path):
+    import json
+
+    from modular_agent import router as router_module
+
+    config_path = tmp_path / "mcp.json"
+    config_path.write_text(json.dumps({"servers": [{"name": "probe", "status": "enabled", "command": "probe", "cwd": "subdir"}]}), encoding="utf-8")
+    captured = {}
+
+    class FakeMCPServer:
+        def __init__(self, name, config):
+            captured["config"] = config
+
+    monkeypatch.setattr(router_module, "MCPServer", FakeMCPServer)
+    router = router_module.Router.__new__(router_module.Router)
+    router.config = {"router": {"mcp_config": str(config_path), "mcp_cwd": str(tmp_path)}}
+    router.modules = {}
+
+    router._load_mcp_servers()
+
+    assert captured["config"]["cwd"] == str((tmp_path / "subdir").resolve())
+
+
 def test_stdio_mcp_server_discovers_and_executes_tools(tmp_path):
     server_script = tmp_path / "server.py"
     server_script.write_text(

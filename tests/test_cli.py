@@ -1,6 +1,7 @@
 from __future__ import annotations
 
 import json
+import os
 from pathlib import Path
 
 from modular_agent import cli
@@ -23,6 +24,19 @@ def test_default_config_paths_are_relative_to_installed_project(monkeypatch, tmp
     assert config["router"]["mcp_profiles_dir"] == str(root / "config" / "mcp-profiles")
     assert config["router"]["session_dir"] == str(root / "data" / "sessions")
     assert config["router"]["mcp_cwd"] == str(root)
+
+
+def test_loads_project_env_without_overriding_existing_environment(monkeypatch, tmp_path):
+    monkeypatch.setattr(config_module, "project_root", lambda: tmp_path)
+    (tmp_path / "agent.config.json").write_text("{}", encoding="utf-8")
+    (tmp_path / ".env").write_text('YAMI_TEST_ENV="file-value"\nYAMI_EXISTING_ENV=file-value\n', encoding="utf-8")
+    monkeypatch.setenv("YAMI_EXISTING_ENV", "environment-value")
+    monkeypatch.delenv("YAMI_TEST_ENV", raising=False)
+
+    load_config()
+
+    assert os.environ["YAMI_TEST_ENV"] == "file-value"
+    assert os.environ["YAMI_EXISTING_ENV"] == "environment-value"
 
 
 def test_custom_config_relative_paths_use_config_directory(monkeypatch, tmp_path):
