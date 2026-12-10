@@ -32,7 +32,7 @@ class Handler(BaseHTTPRequestHandler):
                 }}],
             }}]}
         else:
-            response = {"choices": [{"message": {"role": "assistant", "content": "42"}}]}
+            response = {"choices": [{"message": {"role": "assistant", "content": "<answer>42</answer>"}}]}
         body = json.dumps(response).encode()
         self.send_response(200)
         self.send_header("Content-Type", "application/json")
@@ -54,7 +54,7 @@ def test_router_completes_http_tool_call_cycle(tmp_path, monkeypatch):
                 "arguments": json.dumps({"expression": "6 * 7"}),
             }}],
         }}], "usage": {"prompt_tokens": 20, "completion_tokens": 4, "total_tokens": 24}},
-        {"choices": [{"message": {"role": "assistant", "content": "42"}}],
+        {"choices": [{"message": {"role": "assistant", "content": "<answer>42</answer>"}}],
          "usage": {"prompt_tokens": 30, "completion_tokens": 2, "total_tokens": 32}},
     ]
     server = HTTPServer(("127.0.0.1", 0), Handler)
@@ -157,8 +157,9 @@ def test_router_executes_embedded_tool_action_without_emitting_model_preamble(tm
                     }],
                 }, "fake")
             assert messages[-1]["role"] == "tool"
-            return ModelResult("Доступный каталог: /workspace", [], {
-                "role": "assistant", "content": "Доступный каталог: /workspace",
+            content = "<answer>Доступный каталог: /workspace</answer>"
+            return ModelResult(content, [], {
+                "role": "assistant", "content": content,
             }, "fake")
 
     config = json.loads(json.dumps(DEFAULT_CONFIG))

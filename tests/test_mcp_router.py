@@ -40,7 +40,7 @@ class FakeCore:
             message = {"role": "assistant", "content": None, "tool_calls": []}
             return ModelResult(None, [ToolCall("call-1", "echo.echo", {"text": "hello"})], message, "fake")
         assert '"text": "hello"' in messages[-1]["content"]
-        return ModelResult("done", [], {"role": "assistant", "content": "done"}, "fake")
+        return ModelResult("<answer>done</answer>", [], {"role": "assistant", "content": "<answer>done</answer>"}, "fake")
 
 
 def test_router_loads_enabled_stdio_server_from_single_config_and_dispatches(tmp_path, monkeypatch):

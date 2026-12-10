@@ -24,7 +24,11 @@ DEFAULT_CONFIG: dict[str, Any] = {
                 "each result, and reassess or revise your plan before continuing until the task is complete "
                 "or you need information you cannot obtain. Do not claim checks passed "
                 "unless you ran them. Keep changes focused and report what changed, what you verified, "
-                "and any remaining blockers."
+                "and any remaining blockers. Use tools only through their normal structured calls, never by "
+                "writing tool-call JSON into prose. Output user-facing text only inside an explicit tag such as "
+                "<answer>...</answer>; anything outside tags is internal reasoning and must not be shown. "
+                "Use <answer> for the final response so it is delivered to the same caller that sent the request. "
+                "Use other output tags only when requested and routed; do not put tool calls inside answer tags."
             ),
         },
         "max_steps": 32,

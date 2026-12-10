@@ -20,8 +20,8 @@ class FakeCore:
             message = {"role": "assistant", "content": None, "tool_calls": [{"id": "call1", "type": "function", "function": {"name": "calculator.evaluate", "arguments": json.dumps({"expression": "6 * 7"})}}]}
             return ModelResult(None, [ToolCall("call1", "calculator.evaluate", {"expression": "6 * 7"})], message, "fake-model", 20, 4, 24)
         assert any(m.get("role") == "tool" and '"result": 42' in m["content"] for m in messages)
-        message = {"role": "assistant", "content": "42", "tool_calls": []}
-        return ModelResult("42", [], message, "fake-model", 30, 2, 32)
+        message = {"role": "assistant", "content": "<answer>42</answer>", "tool_calls": []}
+        return ModelResult("<answer>42</answer>", [], message, "fake-model", 30, 2, 32)
 
 
 def test_router_dispatches_tool_emits_block_and_finished(tmp_path):
@@ -90,7 +90,7 @@ def test_interrupted_tool_cycle_resumes_from_checkpoint(tmp_path):
             assert json.loads(tool_message["content"]) == {"result": 42}
             assert messages[-1]["role"] == "tool"
             assert sum(message["role"] == "assistant" and bool(message.get("tool_calls")) for message in messages) == 1
-            return ModelResult("calculation complete", [], {"role": "assistant", "content": "calculation complete"}, "fake")
+            return ModelResult("<answer>calculation complete</answer>", [], {"role": "assistant", "content": "<answer>calculation complete</answer>"}, "fake")
 
     events = list(Router(config, core=ResumeCore()).run(SimpleNamespace(
         content="continue after interruption", profile="medium", session_id="recover", system=None,
@@ -104,7 +104,7 @@ def test_interrupted_tool_cycle_resumes_from_checkpoint(tmp_path):
     assert sum(row.get("event") == "tool" and row.get("name") == "calculator.evaluate" for row in rows_after) == 1
     assert any(row.get("event") == "tool" and row.get("replayed_after_crash") for row in rows_after)
     assert sum(row.get("event") == "conversation_message" and row.get("message", {}).get("role") == "user" for row in rows_after) == 0
-    assert any(row.get("event") == "conversation_message" and row.get("message", {}).get("role") == "assistant" and row["message"].get("content") == "calculation complete" for row in rows_after)
+    assert any(row.get("event") == "conversation_message" and row.get("message", {}).get("role") == "assistant" and row["message"].get("content") == "<answer>calculation complete</answer>" for row in rows_after)
     assert sum(row.get("event") == "tool" and row.get("name") == "calculator.evaluate" for row in rows_after) == 1
     assert any(row.get("event") == "tool" and row.get("replayed_after_crash") for row in rows_after)
 
@@ -129,7 +129,7 @@ def test_unanswered_tool_call_is_resumed_once_from_checkpoint(tmp_path):
     class FinishCore:
         def complete(self, messages, profile, tools):
             assert messages[-1]["role"] == "tool"
-            return ModelResult("done", [], {"role": "assistant", "content": "done"}, "fake")
+            return ModelResult("<answer>done</answer>", [], {"role": "assistant", "content": "<answer>done</answer>"}, "fake")
 
     events = list(Router(config, core=FinishCore()).run(SimpleNamespace(
         content="", profile="medium", session_id="pending", system=None, metadata={}, max_steps=2, request_id="recovery",
@@ -179,7 +179,7 @@ def test_router_safe_mode_is_opt_in(tmp_path):
     class CaptureSystemCore:
         def complete(self, messages, profile, tools):
             self.system = messages[0]["content"]
-            return ModelResult("done", [], {"role": "assistant", "content": "done"}, "fake")
+            return ModelResult("<answer>done</answer>", [], {"role": "assistant", "content": "<answer>done</answer>"}, "fake")
 
     config = json.loads(json.dumps(DEFAULT_CONFIG))
     config["router"]["session_dir"] = str(tmp_path)
@@ -260,6 +260,74 @@ def test_route_can_consume_block_without_sending_to_caller(tmp_path):
     events = list(router.run(SimpleNamespace(content="hello", profile="medium", session_id="route", system=None, metadata={}, max_steps=3, request_id="r2")))
     assert events[-1].event == "finished"
     assert sink.seen["block"]["content"] == "42"
+
+
+def test_router_routes_only_tagged_answer_and_hides_reasoning(tmp_path):
+    class TaggedCore:
+        def complete(self, messages, profile, tools):
+            self.system = messages[0]["content"]
+            content = "Internal reasoning must stay hidden.\\n<answer>Final reply</answer>\\n<notice>Sent elsewhere</notice>"
+            return ModelResult(content, [], {"role": "assistant", "content": content}, "fake")
+
+    config = json.loads(json.dumps(DEFAULT_CONFIG))
+    config["router"]["session_dir"] = str(tmp_path)
+    config["router"]["routes"] = [
+        {"type": "answer", "to": "caller"},
+        {"type": "notice", "to": "sink"},
+    ]
+    core = TaggedCore()
+    router = Router(config, core=core)
+
+    class Sink:
+        status = "available"
+        def handle_event(self, event):
+            self.seen = event
+
+    sink = Sink()
+    router.modules["sink"] = sink
+    events = list(router.run(SimpleNamespace(
+        content="hello", profile="medium", session_id="tagged", system=None,
+        metadata={}, max_steps=2, request_id="tagged",
+    )))
+
+    caller_blocks = [event.block for event in events if event.event == "block" and event.destination == "caller"]
+    assert [(block.type, block.content) for block in caller_blocks] == [("answer", "Final reply")]
+    assert sink.seen["block"]["content"] == "Sent elsewhere"
+    assert "<answer>...</answer>" in core.system
+    rows = [json.loads(line) for line in (tmp_path / "tagged.jsonl").read_text(encoding="utf-8").splitlines()]
+    emitted_blocks = [row["block"] for row in rows if row.get("event") == "block"]
+    assert [block["content"] for block in emitted_blocks] == ["Final reply", "Sent elsewhere"]
+
+
+def test_router_accepts_case_insensitive_answer_tag(tmp_path):
+    class MixedCaseCore:
+        def complete(self, messages, profile, tools):
+            return ModelResult("<Answer>Visible result</Answer>", [], {
+                "role": "assistant", "content": "<Answer>Visible result</Answer>",
+            }, "fake")
+
+    config = json.loads(json.dumps(DEFAULT_CONFIG))
+    config["router"]["session_dir"] = str(tmp_path)
+    events = list(Router(config, core=MixedCaseCore()).run(SimpleNamespace(
+        content="hello", profile="medium", session_id="mixed-case", system=None,
+        metadata={}, max_steps=1, request_id="mixed-case",
+    )))
+    block = next(event.block for event in events if event.event == "block")
+    assert (block.type, block.content) == ("answer", "Visible result")
+
+
+def test_router_suppresses_untagged_model_text(tmp_path):
+    class UntaggedCore:
+        def complete(self, messages, profile, tools):
+            return ModelResult("Only private reasoning", [], {"role": "assistant", "content": "Only private reasoning"}, "fake")
+
+    config = json.loads(json.dumps(DEFAULT_CONFIG))
+    config["router"]["session_dir"] = str(tmp_path)
+    events = list(Router(config, core=UntaggedCore()).run(SimpleNamespace(
+        content="hello", profile="medium", session_id="untagged", system=None,
+        metadata={}, max_steps=1, request_id="untagged",
+    )))
+    assert not any(event.event == "block" for event in events)
 
 
 def test_unmatched_configured_route_does_not_send_to_caller(tmp_path):

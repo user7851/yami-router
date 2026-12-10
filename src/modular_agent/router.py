@@ -3,6 +3,7 @@ from __future__ import annotations
 import importlib
 import importlib.metadata
 import json
+import re
 import time
 import uuid
 from datetime import datetime, timezone
@@ -201,20 +202,21 @@ class Router:
                 if result.content:
                     if not result.tool_calls:
                         yield Event("status", status="writing", metadata={"phase": "writing"})
-                    block = Block(router_config.get("block_type", "answer"), result.content, {"run_id": run_id, "session_id": session_id})
-                    self._record(session_id, {"event": "block", "block": self._block_json(block)})
-                    routes = [route for route in router_config.get("routes", []) if route.get("type") in (block.type, "*")]
-                    if not router_config.get("routes"):
-                        yield Event("block", block=block, destination="caller")
-                    for route in routes:
-                        destination = route.get("to", "caller")
-                        if destination == "caller":
-                            yield Event("block", block=block, destination=destination)
-                        elif destination in self.modules:
-                            module = self.modules[destination]
-                            handler = getattr(module, "handle_event", None)
-                            if callable(handler) and getattr(module, "status", "available") == "available":
-                                handler({"event": "block", "block": self._block_json(block), "metadata": request.metadata})
+                    for block_type, block_content in self._tagged_blocks(result.content):
+                        block = Block(block_type, block_content, {"run_id": run_id, "session_id": session_id})
+                        self._record(session_id, {"event": "block", "block": self._block_json(block)})
+                        routes = [route for route in router_config.get("routes", []) if route.get("type") in (block.type, "*")]
+                        if not router_config.get("routes"):
+                            yield Event("block", block=block, destination="caller")
+                        for route in routes:
+                            destination = route.get("to", "caller")
+                            if destination == "caller":
+                                yield Event("block", block=block, destination=destination)
+                            elif destination in self.modules:
+                                module = self.modules[destination]
+                                handler = getattr(module, "handle_event", None)
+                                if callable(handler) and getattr(module, "status", "available") == "available":
+                                    handler({"event": "block", "block": self._block_json(block), "metadata": request.metadata})
                 messages.append(result.assistant_message)
                 self._record(session_id, {
                     "event": "model_response",
@@ -316,6 +318,14 @@ class Router:
             self._record(session_id, {"event": "run_interrupted", "run_id": run_id, "status": status, "metadata": metadata})
         self._record(session_id, {"event": "finished", "status": status, "metadata": metadata})
         yield Event("finished", status=status, metadata=metadata)
+
+    @staticmethod
+    def _tagged_blocks(content: str) -> Iterator[tuple[str, str]]:
+        pattern = re.compile(r"<([A-Za-z][A-Za-z0-9_-]*)>(.*?)</\1>", re.DOTALL | re.IGNORECASE)
+        for match in pattern.finditer(content):
+            value = match.group(2).strip()
+            if value:
+                yield match.group(1).lower(), value
 
     def _available_tools(self):
         tools = []
