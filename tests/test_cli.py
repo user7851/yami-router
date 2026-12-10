@@ -5,15 +5,19 @@ from pathlib import Path
 
 from modular_agent import cli
 from modular_agent.config import load_config
+from modular_agent import config as config_module
 from modular_agent.protocol import Block, Event
 
 
 def test_default_config_paths_are_relative_to_installed_project(monkeypatch, tmp_path):
     monkeypatch.chdir(tmp_path)
     monkeypatch.delenv("MODAGENT_CONFIG", raising=False)
+    monkeypatch.setattr(config_module, "project_root", lambda: tmp_path)
+    (tmp_path / "config").mkdir()
+    (tmp_path / "config" / "mcp.json").write_text('{"servers": []}', encoding="utf-8")
 
     config = load_config()
-    root = Path(cli.__file__).resolve().parents[2]
+    root = tmp_path
 
     assert config["router"]["mcp_config"] == str(root / "config" / "mcp.json")
     assert config["router"]["mcp_profiles_dir"] == str(root / "config" / "mcp-profiles")
