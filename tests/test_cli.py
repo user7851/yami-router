@@ -166,6 +166,7 @@ def test_cli_prints_block_then_finished_json(monkeypatch, capsys):
         def __init__(self, config):
             pass
         def run(self, request):
+            yield Event("status", status="thinking", metadata={"phase": "thinking"})
             yield Event("block", block=Block("answer", "hello", {}))
             yield Event("finished", status="completed", metadata={"run_id": "r"})
 
@@ -173,7 +174,7 @@ def test_cli_prints_block_then_finished_json(monkeypatch, capsys):
     monkeypatch.setattr(cli, "Router", FakeRouter)
     assert cli.main(["hello", "--json"]) == 0
     rows = [json.loads(line) for line in capsys.readouterr().out.splitlines()]
-    assert [row["event"] for row in rows] == ["block", "finished"]
+    assert [row["event"] for row in rows] == ["status", "block", "finished"]
     assert rows[-1]["status"] == "completed"
 
 

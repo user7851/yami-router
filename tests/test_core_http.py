@@ -73,10 +73,11 @@ def test_router_completes_http_tool_call_cycle(tmp_path, monkeypatch):
         config["router"]["modules"] = ["calculator"]
         router = Router(config, core=OpenAICompatibleCore(config["core"]))
         events = list(router.run(Request("calculate", profile="medium", session_id="http-cycle")))
-        assert [event.event for event in events] == ["block", "finished"]
-        assert events[0].block.content == "42"
-        assert events[1].status == "completed"
-        assert events[1].metadata["usage"] == {"input_tokens": 50, "output_tokens": 6, "total_tokens": 56}
+        assert [event.event for event in events if event.event != "status"] == ["block", "finished"]
+        assert next(event.block for event in events if event.event == "block").content == "42"
+        finished = events[-1]
+        assert finished.status == "completed"
+        assert finished.metadata["usage"] == {"input_tokens": 50, "output_tokens": 6, "total_tokens": 56}
         rows = [json.loads(line) for line in (tmp_path / "http-cycle.jsonl").read_text(encoding="utf-8").splitlines()]
         assert any(row["event"] == "tool" and row["name"] == "calculator.evaluate" and row["result"] == {"result": 42} for row in rows)
         assert Handler.seen["body"]["messages"][-2]["role"] == "assistant"

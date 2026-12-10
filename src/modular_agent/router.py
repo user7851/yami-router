@@ -129,6 +129,11 @@ class Router:
             if pending_tool_calls:
                 for pending in pending_tool_calls:
                     call_id, name, arguments = pending
+                    yield Event("status", status="tool_call", metadata={
+                        "phase": "tool_call",
+                        "tools": [{"name": name, "id": call_id}],
+                        "resumed": True,
+                    })
                     tool_result = self._execute_tool(name, arguments)
                     tool_message = {"role": "tool", "tool_call_id": call_id, "content": json.dumps(tool_result, ensure_ascii=False)}
                     messages.append(tool_message)
@@ -148,6 +153,7 @@ class Router:
                     "tool_calls": tool_call_count,
                 })
                 available = self._available_tools()
+                yield Event("status", status="thinking", metadata={"phase": "thinking", "step": step + 1})
                 result = self.core.complete(messages, profile, available)
                 metadata["model"] = result.model
                 if router_config.get("usage_tracking", True):
@@ -164,6 +170,8 @@ class Router:
                         "total_tokens": result.total_tokens,
                     })
                 if result.content:
+                    if not result.tool_calls:
+                        yield Event("status", status="writing", metadata={"phase": "writing"})
                     block = Block(router_config.get("block_type", "answer"), result.content, {"run_id": run_id, "session_id": session_id})
                     self._record(session_id, {"event": "block", "block": self._block_json(block)})
                     routes = [route for route in router_config.get("routes", []) if route.get("type") in (block.type, "*")]
@@ -202,11 +210,20 @@ class Router:
                     status = "max_tool_calls"
                     metadata["reason"] = "Tool call limit reached"
                     break
+                if result.tool_calls:
+                    yield Event("status", status="tool_call", metadata={
+                        "phase": "tool_call",
+                        "tools": [{"name": call.name, "id": call.id} for call in result.tool_calls],
+                    })
                 for call in result.tool_calls:
                     if tool_call_count >= max_tool_calls:
                         status = "max_tool_calls"
                         metadata["reason"] = "Tool call limit reached"
                         break
+                    yield Event("status", status="tool_call", metadata={
+                        "phase": "tool_call",
+                        "tools": [{"name": call.name, "id": call.id}],
+                    })
                     tool_call_count += 1
                     tool_result = self._execute_tool(call.name, call.arguments)
                     self._record(session_id, {"event": "tool", "run_id": run_id, "name": call.name, "arguments": call.arguments, "result": tool_result})

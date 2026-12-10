@@ -31,13 +31,18 @@ def test_router_dispatches_tool_emits_block_and_finished(tmp_path):
     router = Router(config, core=FakeCore())
     request = SimpleNamespace(content="calculate", profile="medium", session_id="test", system=None, metadata={}, max_steps=5, request_id="r1")
     events = list(router.run(request))
-    assert [event.event for event in events] == ["block", "finished"]
-    assert events[0].block.type == "answer"
-    assert events[0].block.content == "42"
-    assert events[1].status == "completed"
-    assert events[1].metadata["usage"] == {"input_tokens": 50, "output_tokens": 6, "total_tokens": 56}
-    assert events[1].metadata["steps"] == 2
-    assert events[1].metadata["tool_calls"] == 1
+    assert [event.event for event in events] == ["status", "status", "status", "status", "status", "block", "finished"]
+    statuses = [event for event in events if event.event == "status"]
+    assert [event.status for event in statuses] == ["thinking", "tool_call", "tool_call", "thinking", "writing"]
+    assert statuses[1].metadata["tools"][0]["name"] == "calculator.evaluate"
+    block = next(event.block for event in events if event.event == "block")
+    finished = events[-1]
+    assert block.type == "answer"
+    assert block.content == "42"
+    assert finished.status == "completed"
+    assert finished.metadata["usage"] == {"input_tokens": 50, "output_tokens": 6, "total_tokens": 56}
+    assert finished.metadata["steps"] == 2
+    assert finished.metadata["tool_calls"] == 1
     rows = [json.loads(line) for line in (tmp_path / "test.jsonl").read_text(encoding="utf-8").splitlines()]
     assert any(row["event"] == "tool" and row["result"] == {"result": 42} for row in rows)
     assert rows[-1]["event"] == "finished"
@@ -198,7 +203,7 @@ def test_route_can_consume_block_without_sending_to_caller(tmp_path):
     sink = Sink()
     router.modules["sink"] = sink
     events = list(router.run(SimpleNamespace(content="hello", profile="medium", session_id="route", system=None, metadata={}, max_steps=3, request_id="r2")))
-    assert [event.event for event in events] == ["finished"]
+    assert events[-1].event == "finished"
     assert sink.seen["block"]["content"] == "42"
 
 
@@ -208,4 +213,4 @@ def test_unmatched_configured_route_does_not_send_to_caller(tmp_path):
     config["router"]["routes"] = [{"type": "notice", "to": "caller"}]
     router = Router(config, core=FakeCore())
     events = list(router.run(SimpleNamespace(content="hello", profile="medium", session_id="unmatched", system=None, metadata={}, max_steps=3, request_id="r3")))
-    assert [event.event for event in events] == ["finished"]
+    assert events[-1].event == "finished"

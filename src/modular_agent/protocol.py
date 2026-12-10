@@ -24,7 +24,7 @@ class Block:
 
 @dataclass
 class Event:
-    event: Literal["block", "finished"]
+    event: Literal["block", "status", "finished"]
     block: Block | None = None
     status: str | None = None
     metadata: dict[str, Any] = field(default_factory=dict)

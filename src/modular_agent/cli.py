@@ -4,6 +4,7 @@ import argparse
 import json
 import os
 import sys
+import threading
 import uuid
 from dataclasses import asdict
 from pathlib import Path
@@ -22,7 +23,43 @@ def _paint(text: str, code: str) -> str:
 
 def _run_request(router: Router, request: Request, json_output: bool, interactive: bool = False) -> str:
     final_status = "error"
+    status_lock = threading.Lock()
+    status_line = {"active": False}
+
+    def clear_status() -> None:
+        if not status_line["active"]:
+            return
+        if sys.stdout.isatty() and not json_output:
+            print("\r\033[2K", end="", flush=True)
+        status_line["active"] = False
+
+    def show_status(event: Any) -> None:
+        phase = event.metadata.get("phase", event.status or "working")
+        if phase == "thinking":
+            label = "Thinking…"
+        elif phase == "writing":
+            label = "Writing response…"
+        elif phase == "tool_call":
+            tools = event.metadata.get("tools", [])
+            names = ", ".join(tool.get("name", "tool") for tool in tools)
+            label = f"Running {names or 'tool'}…"
+        else:
+            label = str(phase).replace("_", " ").capitalize() + "…"
+        with status_lock:
+            if json_output:
+                print(json.dumps({"event": "status", "status": event.status, "metadata": event.metadata}, ensure_ascii=False), flush=True)
+            elif interactive and sys.stdout.isatty():
+                print(f"\r\033[2K{_paint(label, '2')}", end="", flush=True)
+                status_line["active"] = True
+            else:
+                print(f"[{label}]", flush=True)
+
     for event in router.run(request):
+        if event.event == "status":
+            show_status(event)
+            continue
+        with status_lock:
+            clear_status()
         if event.event == "block":
             block = event.block
             if event.destination != "caller":
@@ -38,7 +75,9 @@ def _run_request(router: Router, request: Request, json_output: bool, interactiv
             if json_output:
                 print(json.dumps({"event": "finished", "status": final_status, "metadata": event.metadata}, ensure_ascii=False), flush=True)
             elif not interactive or final_status != "completed":
-                print(f"[finished: {final_status}]", flush=True)
+                detail = event.metadata.get("error") or event.metadata.get("reason")
+                suffix = f": {detail}" if detail else ""
+                print(f"[finished: {final_status}{suffix}]", flush=True)
     return final_status
 
 

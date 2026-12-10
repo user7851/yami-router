@@ -59,8 +59,8 @@ def test_router_loads_enabled_stdio_server_from_single_config_and_dispatches(tmp
         metadata={}, max_steps=3, request_id="request-1",
     )))
 
-    assert [event.event for event in events] == ["block", "finished"]
-    assert events[0].block.content == "done"
+    assert [event.event for event in events if event.event != "status"] == ["block", "finished"]
+    assert next(event.block for event in events if event.event == "block").content == "done"
     assert set(router.modules) == {"echo"}
     assert router.modules["echo"].calls == [("echo.echo", {"text": "hello"})]
     rows = [json.loads(line) for line in (tmp_path / "sessions" / "mcp-test.jsonl").read_text(encoding="utf-8").splitlines()]
