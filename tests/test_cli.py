@@ -14,14 +14,13 @@ def test_default_config_paths_are_relative_to_installed_project(monkeypatch, tmp
     monkeypatch.chdir(tmp_path)
     monkeypatch.delenv("MODAGENT_CONFIG", raising=False)
     monkeypatch.setattr(config_module, "project_root", lambda: tmp_path)
-    (tmp_path / "config").mkdir()
-    (tmp_path / "config" / "mcp.json").write_text('{"servers": []}', encoding="utf-8")
+    (tmp_path / "mcp.json").write_text('{"servers": []}', encoding="utf-8")
 
     config = load_config()
     root = tmp_path
 
-    assert config["router"]["mcp_config"] == str(root / "config" / "mcp.json")
-    assert config["router"]["mcp_profiles_dir"] == str(root / "config" / "mcp-profiles")
+    assert config["router"]["mcp_config"] == str(root / "mcp.json")
+    assert config["router"]["mcp_profiles_dir"] == str(root / "mcp-profiles")
     assert config["router"]["session_dir"] == str(root / "data" / "sessions")
     assert config["router"]["mcp_cwd"] == str(root)
 

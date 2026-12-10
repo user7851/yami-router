@@ -55,7 +55,7 @@ class Router:
 
     def _load_mcp_servers(self) -> None:
         router_config = self.config.get("router", {})
-        config_path = Path(router_config.get("mcp_config", "config/mcp.json"))
+        config_path = Path(router_config.get("mcp_config", "mcp.json"))
         if not config_path.is_absolute():
             config_path = Path.cwd() / config_path
         if not config_path.exists():

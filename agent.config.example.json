@@ -24,7 +24,7 @@
     "max_runtime_seconds": 1800,
     "usage_tracking": true,
     "modules": [],
-    "mcp_config": "config/mcp.json",
+    "mcp_config": "mcp.json",
     "block_type": "answer",
     "routes": [
       {"type": "answer", "to": "caller"}
