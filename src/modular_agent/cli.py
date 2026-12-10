@@ -16,7 +16,7 @@ def main(argv: list[str] | None = None) -> int:
     parser = argparse.ArgumentParser(prog="yami", description="Run a Yami coding agent request")
     parser.add_argument("prompt", nargs="?", help="Request text (omit to read JSON request from stdin)")
     parser.add_argument("--config", help="JSON configuration path")
-    parser.add_argument("--mcp-profile", help="Named MCP server profile from config/mcp-profiles/<name>.json (default: config/mcp.json)")
+    parser.add_argument("--mcp-profile", help="Named MCP server profile from the project config/mcp-profiles directory")
     parser.add_argument("--list-tools", action="store_true", help="List available tools for the selected MCP profile and exit")
     parser.add_argument("--profile", choices=["fast", "medium", "hard"])
     parser.add_argument("--session", help="Session id; omitted creates a new session")

@@ -1,9 +1,37 @@
 from __future__ import annotations
 
 import json
+from pathlib import Path
 
 from modular_agent import cli
+from modular_agent.config import load_config
 from modular_agent.protocol import Block, Event
+
+
+def test_default_config_paths_are_relative_to_installed_project(monkeypatch, tmp_path):
+    monkeypatch.chdir(tmp_path)
+    monkeypatch.delenv("MODAGENT_CONFIG", raising=False)
+
+    config = load_config()
+    root = Path(cli.__file__).resolve().parents[2]
+
+    assert config["router"]["mcp_config"] == str(root / "config" / "mcp.json")
+    assert config["router"]["mcp_profiles_dir"] == str(root / "config" / "mcp-profiles")
+    assert config["router"]["session_dir"] == str(root / "data" / "sessions")
+
+
+def test_custom_config_relative_paths_use_config_directory(monkeypatch, tmp_path):
+    monkeypatch.delenv("MODAGENT_CONFIG", raising=False)
+    config_dir = tmp_path / "project"
+    config_dir.mkdir()
+    config_file = config_dir / "agent.json"
+    config_file.write_text(json.dumps({"router": {"mcp_config": "settings/mcp.json"}}), encoding="utf-8")
+    monkeypatch.chdir(tmp_path)
+
+    config = load_config(config_file)
+
+    assert config["router"]["mcp_config"] == str(config_dir / "settings" / "mcp.json")
+    assert config["router"]["session_dir"] == str(Path(cli.__file__).resolve().parents[2] / "data" / "sessions")
 
 
 def test_cli_prints_block_then_finished_json(monkeypatch, capsys):

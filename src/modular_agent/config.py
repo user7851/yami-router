@@ -40,17 +40,42 @@ DEFAULT_CONFIG: dict[str, Any] = {
 }
 
 
+def project_root() -> Path:
+    source = Path(__file__).resolve()
+    for parent in source.parents:
+        if (parent / "pyproject.toml").is_file():
+            return parent
+    return source.parents[1]
+
+
 def load_config(path: str | Path | None = None) -> dict[str, Any]:
-    if path is None:
-        path = os.environ.get("MODAGENT_CONFIG", "agent.config.json")
-    file = Path(path)
-    if not file.exists():
-        return _merge(DEFAULT_CONFIG, {})
-    with file.open("r", encoding="utf-8") as handle:
-        user = json.load(handle)
-    if not isinstance(user, dict):
-        raise ValueError("Configuration root must be a JSON object")
-    return _merge(DEFAULT_CONFIG, user)
+    configured_path = path if path is not None else os.environ.get("MODAGENT_CONFIG")
+    if configured_path is None:
+        base_dir = project_root()
+        file = base_dir / "agent.config.json"
+    else:
+        file = Path(configured_path).expanduser().resolve()
+        base_dir = file.parent
+    user: dict[str, Any] = {}
+    if file.exists():
+        with file.open("r", encoding="utf-8") as handle:
+            loaded = json.load(handle)
+        if not isinstance(loaded, dict):
+            raise ValueError("Configuration root must be a JSON object")
+        user = loaded
+    config = _merge(DEFAULT_CONFIG, user)
+    router = config.get("router", {})
+    user_router = user.get("router", {})
+    for key in ("mcp_config", "mcp_profiles_dir", "session_dir"):
+        value = router.get(key)
+        if key == "session_dir" and key not in user_router and configured_path is None:
+            router[key] = str((base_dir / value).resolve())
+            continue
+        if key == "session_dir" and key not in user_router:
+            continue
+        if isinstance(value, str) and value and not Path(value).is_absolute():
+            router[key] = str((base_dir / value).resolve())
+    return config
 
 
 def _merge(default: dict[str, Any], override: dict[str, Any]) -> dict[str, Any]:
