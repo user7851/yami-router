@@ -67,6 +67,114 @@ def test_router_loads_enabled_stdio_server_from_single_config_and_dispatches(tmp
     assert any(row.get("name") == "echo.echo" and row.get("result") == {"text": "hello"} for row in rows)
 
 
+def test_broken_mcp_configuration_does_not_break_router(tmp_path, caplog):
+    mcp_config = tmp_path / "mcp.json"
+    mcp_config.write_text("{broken", encoding="utf-8")
+    config = json.loads(json.dumps(DEFAULT_CONFIG))
+    config["router"]["mcp_config"] = str(mcp_config)
+
+    router = Router(config, core=FakeCore())
+
+    assert router.modules == {}
+    assert "Could not read MCP configuration" in caplog.text
+
+
+def test_manifest_allowlists_mcp_servers(tmp_path, monkeypatch, caplog):
+    mcp_config = tmp_path / "mcp.json"
+    mcp_config.write_text(json.dumps({"servers": [
+        {"name": "echo", "status": "enabled", "transport": "stdio", "command": "noop"},
+    ]}), encoding="utf-8")
+    monkeypatch.setattr("modular_agent.routing.router.MCPServer", FakeMCPServer)
+    config = json.loads(json.dumps(DEFAULT_CONFIG))
+    config["router"].update({
+        "mcp_config": str(mcp_config),
+        "manifest_data": {"modules": [{"name": "other", "kind": "mcp", "enabled": True}]},
+    })
+
+    router = Router(config, core=FakeCore())
+
+    assert "echo" not in router.modules
+    assert "not declared in the manifest" in caplog.text
+
+
+def test_manifest_visibility_discovers_module_tools_on_demand(tmp_path, monkeypatch):
+    mcp_config = tmp_path / "mcp.json"
+    mcp_config.write_text(json.dumps({"servers": [
+        {"name": "echo", "status": "enabled", "transport": "stdio", "command": "noop"},
+    ]}), encoding="utf-8")
+    monkeypatch.setattr("modular_agent.routing.router.MCPServer", FakeMCPServer)
+    config = json.loads(json.dumps(DEFAULT_CONFIG))
+    config["router"].update({
+        "modules": [], "mcp_config": str(mcp_config),
+        "manifest_data": {"modules": [{"name": "echo", "kind": "mcp", "description": "Echo", "visibility": "on_demand", "enabled": True}]},
+    })
+
+    router = Router(config, core=FakeCore())
+    initial_names = {tool.name for tool in router._available_tools()}
+
+    assert "echo.echo" not in initial_names
+    assert {"router.list_modules", "router.list_tools"}.issubset(initial_names)
+    assert router._execute_tool("router.list_modules", {}) == {"modules": [{"name": "echo", "description": "Echo"}]}
+    discovery = router._execute_tool("router.list_tools", {"module": "echo"})
+
+    assert discovery["tools"][0]["name"] == "echo.echo"
+    assert "echo.echo" in {tool.name for tool in router._available_tools()}
+    assert router._execute_tool("echo.echo", {"text": "hi"}) == {"text": "hi"}
+
+
+def test_hidden_module_is_not_listed_or_discovered(tmp_path, monkeypatch):
+    mcp_config = tmp_path / "mcp.json"
+    mcp_config.write_text(json.dumps({"servers": [
+        {"name": "echo", "status": "enabled", "transport": "stdio", "command": "noop"},
+    ]}), encoding="utf-8")
+    monkeypatch.setattr("modular_agent.routing.router.MCPServer", FakeMCPServer)
+    config = json.loads(json.dumps(DEFAULT_CONFIG))
+    config["router"].update({
+        "mcp_config": str(mcp_config),
+        "manifest_data": {"modules": [{"name": "echo", "kind": "mcp", "visibility": "hidden"}]},
+    })
+
+    router = Router(config, core=FakeCore())
+
+    assert router._module_catalog() == []
+    assert router._execute_tool("router.list_tools", {"module": "echo"})["error"]
+    assert router._execute_tool("echo.echo", {"text": "hi"})["error"]
+
+
+def test_manifest_can_hide_specific_mcp_tools(tmp_path, monkeypatch):
+    mcp_config = tmp_path / "mcp.json"
+    mcp_config.write_text(json.dumps({"servers": [
+        {"name": "echo", "status": "enabled", "transport": "stdio", "command": "noop"},
+    ]}), encoding="utf-8")
+    monkeypatch.setattr("modular_agent.routing.router.MCPServer", FakeMCPServer)
+    config = json.loads(json.dumps(DEFAULT_CONFIG))
+    config["router"].update({
+        "mcp_config": str(mcp_config),
+        "manifest_data": {"modules": [{"name": "echo", "kind": "mcp", "visibility": "always", "tools": ["not_echo"]}]},
+    })
+
+    router = Router(config, core=FakeCore())
+
+    assert "echo.echo" not in {tool.name for tool in router._available_tools()}
+    assert router._execute_tool("echo.echo", {"text": "hi"})["error"]
+
+
+def test_invalid_enabled_mcp_server_does_not_prevent_other_servers_from_loading(tmp_path, monkeypatch, caplog):
+    mcp_config = tmp_path / "mcp.json"
+    mcp_config.write_text(json.dumps({"servers": [
+        {"name": "unsupported", "status": "enabled", "transport": "http"},
+        {"name": "healthy", "status": "enabled", "transport": "stdio", "command": "noop"},
+    ]}), encoding="utf-8")
+    monkeypatch.setattr("modular_agent.routing.router.MCPServer", FakeMCPServer)
+    config = json.loads(json.dumps(DEFAULT_CONFIG))
+    config["router"].update({"modules": [], "mcp_config": str(mcp_config)})
+
+    router = Router(config, core=FakeCore())
+
+    assert set(router.modules) == {"healthy"}
+    assert "Could not load MCP server 'unsupported'" in caplog.text
+
+
 def test_missing_mcp_config_is_error(tmp_path):
     config = json.loads(json.dumps(DEFAULT_CONFIG))
     config["router"]["mcp_config"] = str(tmp_path / "absent.json")

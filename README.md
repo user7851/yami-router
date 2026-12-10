@@ -6,16 +6,16 @@
 
 ```text
 project/                 основной продукт
-  modular_agent/
+  src/modular_agent/
     interfaces/           CLI и внешние интерфейсы
     configuration/        загрузка и слияние конфигурации
     model/                клиент модели и API
     contracts/            общие типы и протокол
     routing/              оркестрация, сессии и маршрутизация
     tools/                MCP-клиент и встроенные инструменты
-  mcp-profiles/
-    default-mcp.json      конфигурация MCP по умолчанию
-    custom/               дополнительные MCP-профили
+  agent.manifest.json     единый манифест модулей, маршрутов и путей данных
+  mcp.json                конфигурация MCP по умолчанию
+  mcp-profiles/           именованные MCP-профили
 development/
   tests/                  автоматические тесты
   architecture.md         описание архитектуры
@@ -65,8 +65,8 @@ CLI предлагает команды `yami` и `modagent`. Для парам�
 ## Конфигурация и MCP
 
 - `project/agent.config.json` — локальные настройки агента; пример — `project/agent.config.example.json`.
-- `project/mcp-profiles/default-mcp.json` — MCP-серверы по умолчанию.
-- `project/mcp-profiles/custom/<имя>.json` — дополнительные профили, выбираемые через `--mcp-profile <имя>`.
+- `project/mcp.json` — MCP-серверы по умолчанию; пример — `project/mcp.example.json`.
+- `project/mcp-profiles/<имя>.json` — именованные профили, выбираемые через `--mcp-profile <имя>`.
 - История сессий сохраняется в `project/data/sessions/`.
 
 Относительные пути MCP, профилей и сессий задаются относительно каталога пользовательского `agent.config.json`, который обычно расположен в `project/`. Локальную конфигурацию и историю Git игнорирует.

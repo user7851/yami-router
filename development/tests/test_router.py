@@ -243,12 +243,175 @@ def test_unavailable_module_tools_are_not_offered(tmp_path):
     config["router"]["modules"] = ["calculator"]
     router = Router(config, core=FakeCore())
     router.modules["calculator"].status = "disabled"
-    assert router._available_tools() == []
+    names = {tool.name for tool in router._available_tools()}
+    assert "calculator.evaluate" not in names
+    assert {"router.list_modules", "router.list_tools"}.issubset(names)
+
+
+def test_manifest_is_authoritative_for_python_module_loading(monkeypatch, caplog):
+    from modular_agent.routing import router as router_module
+
+    class EntryPoint:
+        name = "calculator"
+
+        def load(self):
+            raise AssertionError("undeclared module must not be loaded")
+
+    class EntryPoints(list):
+        def select(self, *, group):
+            return self
+
+    monkeypatch.setattr(router_module.importlib.metadata, "entry_points", lambda: EntryPoints([EntryPoint()]))
+    config = json.loads(json.dumps(DEFAULT_CONFIG))
+    config["router"].update({
+        "modules": ["calculator"],
+        "manifest_data": {"modules": [{"name": "unrelated", "kind": "python", "enabled": True}]},
+    })
+
+    router = Router(config, core=FakeCore())
+
+    assert "calculator" not in router.modules
+    assert "not declared in the manifest" in caplog.text
+
+
+def test_module_load_failure_does_not_prevent_other_modules_from_loading(monkeypatch, caplog):
+    from modular_agent.routing import router as router_module
+
+    class BrokenEntryPoint:
+        name = "broken"
+
+        def load(self):
+            raise RuntimeError("module import failed")
+
+    class HealthyModule:
+        def tools(self):
+            return []
+
+        def execute(self, name, arguments):
+            return {}
+
+    class HealthyEntryPoint:
+        name = "healthy"
+
+        def load(self):
+            return HealthyModule
+
+    class EntryPoints(list):
+        def select(self, *, group):
+            assert group == "modular_agent.modules"
+            return self
+
+    monkeypatch.setattr(router_module.importlib.metadata, "entry_points", lambda: EntryPoints([
+        BrokenEntryPoint(), HealthyEntryPoint(),
+    ]))
+    config = json.loads(json.dumps(DEFAULT_CONFIG))
+    config["router"]["modules"] = ["broken", "healthy"]
+
+    router = Router(config, core=FakeCore())
+
+    assert set(router.modules) == {"healthy"}
+    assert "Could not load configured module 'broken'" in caplog.text
+
+
+def test_module_shutdown_failure_does_not_prevent_other_modules_from_closing():
+    class Module:
+        def __init__(self, fails):
+            self.fails = fails
+            self.closed = False
+
+        def close(self):
+            self.closed = True
+            if self.fails:
+                raise RuntimeError("shutdown failed")
+
+    config = json.loads(json.dumps(DEFAULT_CONFIG))
+    router = Router(config, core=FakeCore())
+    broken, healthy = Module(True), Module(False)
+    router.modules = {"broken": broken, "healthy": healthy}
+
+    router.close()
+
+    assert broken.closed and healthy.closed
 
 
 def test_profile_fallback_uses_configured_higher_capability():
     core = OpenAICompatibleCore({"models": {"fast": "f", "hard": "h"}, "profile_order": ["fast", "medium", "hard"]})
     assert core.select_model("medium") == ("h", "Profile 'medium' unavailable; using 'hard'")
+
+
+def test_route_handler_failure_does_not_prevent_answer_from_reaching_caller(tmp_path, caplog):
+    class BrokenSink:
+        status = "available"
+
+        def tools(self):
+            return []
+
+        def execute(self, name, arguments):
+            return {}
+
+        def handle_event(self, event):
+            raise RuntimeError("sink failed")
+
+    config = json.loads(json.dumps(DEFAULT_CONFIG))
+    config["router"]["session_dir"] = str(tmp_path)
+    config["router"]["modules"] = ["calculator"]
+    config["router"]["routes"] = [{"type": "answer", "to": "broken_sink"}, {"type": "answer", "to": "caller"}]
+    router = Router(config, core=FakeCore())
+    router.modules["broken_sink"] = BrokenSink()
+
+    events = list(router.run(SimpleNamespace(
+        content="hello", profile="medium", session_id="route-failure", system=None,
+        metadata={}, max_steps=3, request_id="route-failure",
+    )))
+
+    assert next(event.block for event in events if event.event == "block").content == "42"
+    assert events[-1].status == "completed"
+    assert "failed while handling block type 'answer'" in caplog.text
+
+
+def test_route_can_return_context_for_next_model_call(tmp_path):
+    from modular_agent.contracts.protocol import ContextBlock
+
+    class ContextModule:
+        status = "available"
+
+        def tools(self):
+            return []
+
+        def execute(self, name, arguments):
+            return {}
+
+        def handle_event(self, event):
+            return ContextBlock("test-context", "cached fact", target="next_model_call")
+
+    class ContextCore:
+        def __init__(self):
+            self.messages = None
+
+        def complete(self, messages, profile, tools):
+            self.messages = messages
+            return ModelResult("<answer>done</answer>", [], {"role": "assistant", "content": "<answer>done</answer>"}, "fake")
+
+    config = json.loads(json.dumps(DEFAULT_CONFIG))
+    config["router"]["session_dir"] = str(tmp_path)
+    config["router"]["modules"] = ["calculator"]
+    config["router"]["routes"] = [{"type": "answer", "to": "context"}]
+    core = ContextCore()
+    router = Router(config, core=core)
+    context_module = ContextModule()
+    router.modules["context"] = context_module
+
+    events = list(router.run(SimpleNamespace(
+        content="hello", profile="medium", session_id="context-test", system=None,
+        metadata={}, max_steps=2, request_id="context-test",
+    )))
+    assert events[-1].status == "completed"
+
+    list(router.run(SimpleNamespace(
+        content="follow up", profile="medium", session_id="context-test", system=None,
+        metadata={}, max_steps=1, request_id="context-follow-up",
+    )))
+    assert any("cached fact" in message["content"] for message in core.messages if message["role"] == "system")
 
 
 def test_route_can_consume_block_without_sending_to_caller(tmp_path):

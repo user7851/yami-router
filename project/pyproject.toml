@@ -20,8 +20,7 @@ yami = "modular_agent.interfaces.cli:main"
 calculator = "modular_agent.tools.calculator:CalculatorModule"
 
 [tool.setuptools.packages.find]
-where = ["."]
-include = ["modular_agent*"]
+where = ["src"]
 
 [dependency-groups]
 dev = [

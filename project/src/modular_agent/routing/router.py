@@ -4,6 +4,7 @@ import importlib
 import importlib.metadata
 import inspect
 import json
+import logging
 import queue
 import re
 import threading
@@ -15,7 +16,10 @@ from typing import Any, Iterator
 
 from ..model.core import OpenAICompatibleCore
 from ..tools.mcp_client import MCPServer
-from ..contracts.protocol import Block, Event, Request
+from ..contracts.protocol import Block, ContextBlock, Event, Request, ToolSpec
+
+
+logger = logging.getLogger(__name__)
 
 
 class _TaggedBlockStream:
@@ -75,74 +79,128 @@ class Router:
         self.modules: dict[str, Any] = {}
         self._load_modules()
         self._load_mcp_servers()
+        self._revealed_tools: set[str] = set()
+        self._pending_context: dict[str, list[ContextBlock]] = {}
 
     def _load_modules(self) -> None:
-        wanted = self.config.get("router", {}).get("modules", [])
+        router_config = self.config.get("router", {})
+        manifest = router_config.get("manifest_data", {})
+        module_entries = manifest.get("modules", []) if isinstance(manifest, dict) else []
+        declared = {
+            item.get("name"): item for item in module_entries
+            if isinstance(item, dict) and isinstance(item.get("name"), str)
+        }
+        wanted = router_config.get("modules", [])
+        if not wanted and declared:
+            wanted = [
+                name for name, item in declared.items()
+                if item.get("enabled", True) and item.get("kind") in ("python", "legacy")
+            ]
         builtin = {"calculator": "modular_agent.tools.calculator:CalculatorModule"}
         try:
             eps = importlib.metadata.entry_points()
             group = eps.select(group="modular_agent.modules") if hasattr(eps, "select") else eps.get("modular_agent.modules", [])
             discovered = {entry.name: entry for entry in group}
         except Exception:
+            logger.exception("Could not discover installed modules")
             discovered = {}
         for name in wanted:
             try:
+                if declared and name not in declared:
+                    logger.warning("Configured module %r is not declared in the manifest", name)
+                    continue
+                if name in declared and not declared[name].get("enabled", True):
+                    continue
                 if name in builtin:
                     module_path, class_name = builtin[name].split(":")
                     cls = getattr(importlib.import_module(module_path), class_name)
                 elif name in discovered:
                     cls = discovered[name].load()
                 else:
+                    logger.warning("Configured module %r was not found", name)
                     continue
                 module = cls()
                 if not hasattr(module, "tools") or not hasattr(module, "execute"):
+                    logger.warning("Configured module %r does not implement tools() and execute()", name)
                     continue
                 self.modules[name] = module
             except Exception:
-                continue
+                logger.exception("Could not load configured module %r", name)
 
     def close(self) -> None:
-        for module in self.modules.values():
+        for name, module in self.modules.items():
             close = getattr(module, "close", None)
             if callable(close):
-                close()
+                try:
+                    close()
+                except Exception:
+                    logger.exception("Could not close module %r", name)
 
     def _load_mcp_servers(self) -> None:
         router_config = self.config.get("router", {})
-        config_path = Path(router_config.get("mcp_config", "mcp-profiles/default-mcp.json"))
+        config_path = Path(router_config.get("mcp_config", "mcp.json"))
         if not config_path.is_absolute():
             config_path = Path.cwd() / config_path
         if not config_path.exists():
-            if "mcp_config" in router_config:
+            if "mcp_config" in router_config and config_path.name != "mcp.json":
                 raise FileNotFoundError(f"MCP configuration file not found: {config_path}")
+            logger.info("Default MCP configuration file not found; no MCP servers loaded")
             return
-        with config_path.open("r", encoding="utf-8") as handle:
-            config = json.load(handle)
+        try:
+            with config_path.open("r", encoding="utf-8") as handle:
+                config = json.load(handle)
+        except Exception:
+            logger.exception("Could not read MCP configuration %s; continuing without MCP servers", config_path)
+            return
+        if not isinstance(config, dict):
+            logger.error("MCP configuration root must be an object: %s", config_path)
+            return
         servers = config.get("servers", [])
         if not isinstance(servers, list):
-            raise ValueError("MCP config 'servers' must be a list")
+            logger.error("MCP config 'servers' must be a list: %s", config_path)
+            return
         for server_config in servers:
             if not isinstance(server_config, dict):
-                raise ValueError("Each MCP server configuration must be an object")
+                logger.warning("Skipping invalid MCP server configuration: expected an object")
+                continue
             name = server_config.get("name")
+            manifest = router_config.get("manifest_data", {})
+            declared = manifest.get("modules", []) if isinstance(manifest, dict) else []
+            manifest_modules = {
+                item.get("name"): item for item in declared
+                if isinstance(item, dict) and isinstance(item.get("name"), str)
+            }
+            if manifest_modules and name not in manifest_modules:
+                logger.warning("MCP server %r is not declared in the manifest", name)
+                continue
+            module_manifest = manifest_modules.get(name, {})
+            if module_manifest.get("enabled") is False:
+                continue
+            if module_manifest and module_manifest.get("kind") not in (None, "mcp"):
+                logger.warning("MCP server %r has incompatible manifest kind %r", name, module_manifest.get("kind"))
+                continue
             if router_config.get("mcp_errlog") is not None:
                 server_config = {**server_config, "errlog": router_config["mcp_errlog"]}
             if not isinstance(name, str) or not name or "." in name:
-                raise ValueError("Each MCP server needs a non-empty name without dots")
+                logger.warning("Skipping MCP server with invalid name: %r", name)
+                continue
             if server_config.get("status", "disabled") != "enabled":
                 continue
-            mcp_cwd = router_config.get("mcp_cwd")
-            server_cwd = server_config.get("cwd")
-            if mcp_cwd and isinstance(server_cwd, str) and server_cwd and not Path(server_cwd).is_absolute():
-                server_config = {**server_config, "cwd": str((Path(mcp_cwd) / server_cwd).resolve())}
-            elif not server_cwd and mcp_cwd:
-                server_config = {**server_config, "cwd": mcp_cwd}
-            transport = server_config.get("transport", "stdio")
-            if transport != "stdio":
-                raise ValueError(f"Unsupported MCP transport {transport!r} for server {name!r}")
-            if name in self.modules:
-                raise ValueError(f"Duplicate module name: {name}")
-            self.modules[name] = MCPServer(name, server_config)
+            try:
+                mcp_cwd = router_config.get("mcp_cwd")
+                server_cwd = server_config.get("cwd")
+                if mcp_cwd and isinstance(server_cwd, str) and server_cwd and not Path(server_cwd).is_absolute():
+                    server_config = {**server_config, "cwd": str((Path(mcp_cwd) / server_cwd).resolve())}
+                elif not server_cwd and mcp_cwd:
+                    server_config = {**server_config, "cwd": mcp_cwd}
+                transport = server_config.get("transport", "stdio")
+                if transport != "stdio":
+                    raise ValueError(f"Unsupported MCP transport {transport!r}")
+                if name in self.modules:
+                    raise ValueError(f"Duplicate module name: {name}")
+                self.modules[name] = MCPServer(name, server_config)
+            except Exception:
+                logger.exception("Could not load MCP server %r; continuing with other modules", name)
 
     def run(self, request: Request) -> Iterator[Event]:
         run_id = request.request_id or str(uuid.uuid4())
@@ -170,6 +228,10 @@ class Router:
         user_message = {"role": "user", "content": request.content}
         if not pending_tool_calls:
             history.append(user_message)
+        pending_context = self._pending_context.pop(session_id, [])
+        if pending_context:
+            context_content = "\n\n".join(str(item.content) for item in pending_context)
+            history.append({"role": "system", "content": f"Additional context for this model call:\n{context_content}"})
         self._record(session_id, {"event": "request", "run_id": run_id, "request": self._request_json(request)})
         if not pending_tool_calls:
             self._record(session_id, {"event": "conversation_message", "message": user_message})
@@ -401,6 +463,10 @@ class Router:
                         "messages": messages,
                         "tool_calls": tool_call_count,
                     })
+                pending_context = self._pending_context.pop(session_id, [])
+                if pending_context:
+                    context_content = "\n\n".join(str(item.content) for item in pending_context)
+                    messages.append({"role": "system", "content": f"Additional context for this model call:\n{context_content}"})
                 if status in ("max_tool_calls", "repeated_tool_call"):
                     break
             else:
@@ -447,7 +513,16 @@ class Router:
                 module = self.modules[destination]
                 handler = getattr(module, "handle_event", None)
                 if callable(handler) and getattr(module, "status", "available") == "available":
-                    handler({"event": "block", "block": self._block_json(block), "metadata": request.metadata})
+                    try:
+                        response = handler({"event": "block", "block": self._block_json(block), "metadata": request.metadata})
+                        if isinstance(response, ContextBlock):
+                            self._route_context(response, session_id)
+                        elif isinstance(response, list):
+                            for item in response:
+                                if isinstance(item, ContextBlock):
+                                    self._route_context(item, session_id)
+                    except Exception:
+                        logger.exception("Module %r failed while handling block type %r", destination, block.type)
 
     @staticmethod
     def _tagged_blocks(content: str) -> Iterator[tuple[str, str]]:
@@ -458,14 +533,115 @@ class Router:
                 yield match.group(1).lower(), value
 
     def _available_tools(self):
-        tools = []
-        for module in self.modules.values():
-            if getattr(module, "status", "available") == "available":
-                try:
-                    tools.extend(module.tools())
-                except Exception:
+        router_config = self.config.get("router", {})
+        manifest = router_config.get("manifest_data", {})
+        entries = manifest.get("modules", []) if isinstance(manifest, dict) else []
+        declared = {
+            item.get("name"): item for item in entries
+            if isinstance(item, dict) and isinstance(item.get("name"), str)
+        }
+        tools: list[ToolSpec] = [
+            ToolSpec("router.list_modules", "List available modules and their purpose.", {"type": "object", "properties": {}, "additionalProperties": False}),
+            ToolSpec("router.list_tools", "Discover callable tools for one module.", {
+                "type": "object", "properties": {"module": {"type": "string"}},
+                "required": ["module"], "additionalProperties": False,
+            }),
+        ]
+        routes = router_config.get("routes", [])
+        always_visible = {
+            item.get("name") for item in entries
+            if isinstance(item, dict) and item.get("enabled", True)
+            and (item.get("visibility") == "always" or item.get("kind") == "output")
+        }
+        always_visible.update(
+            route.get("to") for route in routes
+            if isinstance(route, dict)
+            and route.get("to") not in (None, "caller")
+            and declared.get(route.get("to"), {}).get("visibility") != "hidden"
+        )
+        for name, module in self.modules.items():
+            if getattr(module, "status", "available") != "available":
+                continue
+            if declared and name not in declared:
+                continue
+            entry = declared.get(name, {})
+            if entry.get("enabled") is False:
+                continue
+            visibility = entry.get("visibility", "always")
+            has_revealed_tool = any(tool_name.startswith(f"{name}.") for tool_name in self._revealed_tools)
+            if visibility != "always" and name not in always_visible and not has_revealed_tool:
+                continue
+            try:
+                available = module.tools()
+            except Exception:
+                logger.exception("Module %r failed during tool discovery", name)
+                continue
+            visible_names = entry.get("tools")
+            for tool in available:
+                if isinstance(visible_names, list) and tool.name.rsplit(".", 1)[-1] not in visible_names and tool.name not in visible_names:
                     continue
+                if visibility == "always" or name in always_visible or tool.name in self._revealed_tools:
+                    tools.append(tool)
         return tools
+
+    def _route_context(self, context_block: ContextBlock, session_id: str) -> None:
+        if context_block.target not in ("next_model_call", "persist_only"):
+            logger.warning("Ignoring context block with unsupported target %r", context_block.target)
+            return
+        self._record(session_id, {
+            "event": "context_block",
+            "source": context_block.source,
+            "content": context_block.content,
+            "metadata": context_block.metadata,
+            "target": context_block.target,
+        })
+        if context_block.target == "next_model_call":
+            self._pending_context.setdefault(session_id, []).append(context_block)
+
+    def _module_catalog(self) -> list[dict[str, str]]:
+        manifest = self.config.get("router", {}).get("manifest_data", {})
+        entries = manifest.get("modules", []) if isinstance(manifest, dict) else []
+        declared = {
+            item.get("name"): item for item in entries
+            if isinstance(item, dict) and isinstance(item.get("name"), str)
+        }
+        catalog = []
+        for name, module in self.modules.items():
+            if getattr(module, "status", "available") != "available":
+                continue
+            if declared and name not in declared:
+                continue
+            entry = declared.get(name, {})
+            if entry.get("enabled") is False or entry.get("visibility") == "hidden":
+                continue
+            catalog.append({"name": name, "description": entry.get("description", name)})
+        return catalog
+
+    def _discover_module_tools(self, module_name: str) -> dict[str, Any]:
+        module = self.modules.get(module_name)
+        if module is None or getattr(module, "status", "available") != "available":
+            return {"error": f"Module {module_name!r} is unavailable"}
+        manifest = self.config.get("router", {}).get("manifest_data", {})
+        entries = manifest.get("modules", []) if isinstance(manifest, dict) else []
+        entry = next((item for item in entries if isinstance(item, dict) and item.get("name") == module_name), {})
+        if entry.get("visibility") == "hidden":
+            return {"error": f"Module {module_name!r} is hidden by the manifest"}
+        try:
+            specs = module.tools()
+        except Exception as error:
+            logger.exception("Module %r failed during tool discovery", module_name)
+            return {"error": str(error)}
+        manifest = self.config.get("router", {}).get("manifest_data", {})
+        entries = manifest.get("modules", []) if isinstance(manifest, dict) else []
+        entry = next((item for item in entries if isinstance(item, dict) and item.get("name") == module_name), {})
+        allowed = entry.get("tools")
+        discovered = []
+        for tool in specs:
+            if isinstance(allowed, list) and tool.name.rsplit(".", 1)[-1] not in allowed and tool.name not in allowed:
+                continue
+            self._revealed_tools.add(tool.name)
+            discovered.append({"name": tool.name, "description": tool.description, "parameters": tool.parameters})
+        return {"module": module_name, "tools": discovered}
 
     def _read_session(self, session_id: str) -> list[dict[str, Any]]:
         rows = self._session_rows(session_id)
@@ -528,6 +704,13 @@ class Router:
         return pending
 
     def _execute_tool(self, name: str, arguments: dict[str, Any]) -> dict[str, Any]:
+        if name == "router.list_modules":
+            return {"modules": self._module_catalog()}
+        if name == "router.list_tools":
+            module_name = arguments.get("module")
+            if not isinstance(module_name, str):
+                return {"error": "'module' must be a string"}
+            return self._discover_module_tools(module_name)
         module_name = name.split(".", 1)[0]
         module = self.modules.get(module_name)
         current = {tool.name for tool in self._available_tools()}

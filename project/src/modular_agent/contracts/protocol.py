@@ -23,6 +23,21 @@ class Block:
 
 
 @dataclass
+class ContextBlock:
+    source: str
+    content: Any
+    metadata: dict[str, Any] = field(default_factory=dict)
+    target: str = "next_model_call"
+
+
+@dataclass
+class ModuleEvent:
+    module: str
+    event: str
+    payload: dict[str, Any] = field(default_factory=dict)
+
+
+@dataclass
 class Event:
     event: Literal["block", "status", "finished"]
     block: Block | None = None

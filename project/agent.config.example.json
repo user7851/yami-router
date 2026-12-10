@@ -24,8 +24,8 @@
     "max_runtime_seconds": 1800,
     "usage_tracking": true,
     "modules": [],
-    "mcp_config": "mcp-profiles/default-mcp.json",
-    "mcp_profiles_dir": "mcp-profiles/custom",
+    "manifest": "agent.manifest.json",
+    "mcp_config": "mcp.json",
     "block_type": "answer",
     "routes": [
       {"type": "answer", "to": "caller"}

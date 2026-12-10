@@ -4,6 +4,8 @@ import json
 import os
 from pathlib import Path
 
+import pytest
+
 from modular_agent.interfaces import cli
 from modular_agent.configuration import loader as config_module
 from modular_agent.configuration.loader import load_config
@@ -16,16 +18,84 @@ def test_default_config_paths_are_relative_to_installed_project(monkeypatch, tmp
     monkeypatch.chdir(tmp_path)
     monkeypatch.delenv("MODAGENT_CONFIG", raising=False)
     monkeypatch.setattr(config_module, "project_root", lambda: project)
-    (project / "mcp-profiles").mkdir()
-    (project / "mcp-profiles" / "default-mcp.json").write_text('{"servers": []}', encoding="utf-8")
+    (project / "mcp.json").write_text('{"servers": []}', encoding="utf-8")
 
     config = load_config()
     root = project
 
-    assert config["router"]["mcp_config"] == str(root / "mcp-profiles" / "default-mcp.json")
-    assert config["router"]["mcp_profiles_dir"] == str(root / "mcp-profiles" / "custom")
+    assert config["router"]["mcp_config"] == str(root / "mcp.json")
+    assert config["router"]["mcp_profiles_dir"] == str(root / "mcp-profiles")
     assert config["router"]["session_dir"] == str(root / "data" / "sessions")
     assert config["router"]["mcp_cwd"] == str(root)
+
+
+def test_manifest_supplies_routes_mcp_and_session_paths(monkeypatch, tmp_path):
+    project = tmp_path / "project"
+    project.mkdir()
+    monkeypatch.chdir(tmp_path)
+    monkeypatch.delenv("MODAGENT_CONFIG", raising=False)
+    monkeypatch.setattr(config_module, "project_root", lambda: project)
+    (project / "agent.manifest.json").write_text(json.dumps({
+        "version": 1,
+        "modules": [],
+        "mcp": {"default_config": "profiles/default.json", "profiles_dir": "profiles/custom"},
+        "paths": {"sessions": "state/sessions", "memory": "data/memory", "context": "data/context", "prompts": "prompts"},
+        "routes": [{"type": "answer", "to": "caller"}],
+    }), encoding="utf-8")
+
+    config = load_config(project / "agent.config.json")
+
+    assert config["router"]["mcp_config"] == str(project / "profiles" / "default.json")
+    assert config["router"]["mcp_profiles_dir"] == str(project / "profiles" / "custom")
+    assert config["router"]["session_dir"] == str(project / "state" / "sessions")
+    assert config["router"]["memory_dir"] == str(project / "data" / "memory")
+    assert config["router"]["context_dir"] == str(project / "data" / "context")
+    assert config["router"]["prompts_dir"] == str(project / "prompts")
+    assert config["router"]["routes"] == [{"type": "answer", "to": "caller"}]
+
+
+def test_user_config_overrides_manifest_paths(monkeypatch, tmp_path):
+    project = tmp_path / "project"
+    project.mkdir()
+    monkeypatch.delenv("MODAGENT_CONFIG", raising=False)
+    monkeypatch.setattr(config_module, "project_root", lambda: project)
+    (project / "agent.manifest.json").write_text(json.dumps({
+        "version": 1, "mcp": {"default_config": "manifest-mcp.json"},
+        "paths": {"sessions": "manifest-sessions"}, "routes": [],
+    }), encoding="utf-8")
+    (project / "agent.config.json").write_text(json.dumps({"router": {
+        "mcp_config": "user-mcp.json", "session_dir": "user-sessions",
+    }}), encoding="utf-8")
+
+    config = load_config()
+
+    assert config["router"]["mcp_config"] == str(project / "user-mcp.json")
+    assert config["router"]["session_dir"] == str(project / "user-sessions")
+    assert config["router"]["routes"] == []
+
+
+def test_rejects_invalid_manifest_module_visibility(monkeypatch, tmp_path):
+    project = tmp_path / "project"
+    project.mkdir()
+    monkeypatch.delenv("MODAGENT_CONFIG", raising=False)
+    monkeypatch.setattr(config_module, "project_root", lambda: project)
+    (project / "agent.manifest.json").write_text(json.dumps({
+        "version": 1, "modules": [{"name": "files", "visibility": "sometimes"}],
+    }), encoding="utf-8")
+
+    with pytest.raises(ValueError, match="Invalid visibility"):
+        load_config(project / "agent.config.json")
+
+
+def test_rejects_unsupported_manifest_version(monkeypatch, tmp_path):
+    project = tmp_path / "project"
+    project.mkdir()
+    monkeypatch.delenv("MODAGENT_CONFIG", raising=False)
+    monkeypatch.setattr(config_module, "project_root", lambda: project)
+    (project / "agent.manifest.json").write_text('{"version": 2}', encoding="utf-8")
+
+    with pytest.raises(ValueError, match="Unsupported manifest version"):
+        load_config(project / "agent.config.json")
 
 
 def test_loads_project_env_without_overriding_existing_environment(monkeypatch, tmp_path):

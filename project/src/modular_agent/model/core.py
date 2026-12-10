@@ -126,6 +126,9 @@ class OpenAICompatibleCore:
             instruction = (
                 "Available tools (callable modules): "
                 + json.dumps(available_tools, ensure_ascii=False)
+                + "\nThe router.list_modules tool returns the compact catalog of available modules. "
+                + "Call router.list_tools with a module name to discover its callable tools; after discovery, "
+                + "those tools may be called by their exact names. Do not guess undiscovered tool names. "
                 + "\nWhen a tool is needed, respond with only a JSON object in this shape: "
                 + '{"tool":"tool.name","arguments":{...}}. '
                 + "Use one of the exact available tool names. Do not execute the tool yourself. "

@@ -22,7 +22,7 @@ class FakeMCPServer:
 
 
 def test_development_profile_keeps_shell_allowlist_restricted():
-    profile_path = Path(__file__).parents[2] / "project" / "mcp-profiles" / "custom" / "development.json"
+    profile_path = Path(__file__).parents[2] / "project" / "mcp-profiles" / "development.json"
     profile = json.loads(profile_path.read_text(encoding="utf-8"))
     servers = {server["name"]: server for server in profile["servers"]}
     shell = servers["shell"]
