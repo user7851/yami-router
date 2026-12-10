@@ -1,0 +1,120 @@
+from __future__ import annotations
+
+import json
+import os
+import urllib.error
+import urllib.parse
+import urllib.request
+from typing import Any
+
+from .protocol import ModelResult, ToolCall, ToolSpec
+
+
+class ModelError(RuntimeError):
+    pass
+
+
+class OpenAICompatibleCore:
+    """Provider-neutral adapter for the OpenAI Chat Completions-compatible API."""
+
+    def __init__(self, config: dict[str, Any]):
+        self.config = config
+
+    def select_model(self, profile: str) -> tuple[str, str | None]:
+        models = self.config.get("models", {})
+        if profile in models:
+            return models[profile], None
+        order = self.config.get("profile_order", ["fast", "medium", "hard"])
+        candidates = [name for name in order if name in models]
+        if not candidates:
+            raise ModelError("No models are configured")
+        requested_idx = order.index(profile) if profile in order else order.index("medium") if "medium" in order else 0
+        # Prefer the nearest configured profile at or above the requested capability.
+        higher = [name for name in candidates if order.index(name) >= requested_idx]
+        chosen = min(higher, key=order.index) if higher else max(candidates, key=order.index)
+        return models[chosen], f"Profile '{profile}' unavailable; using '{chosen}'"
+
+    def complete(self, messages: list[dict[str, Any]], profile: str, tools: list[ToolSpec]) -> ModelResult:
+        model, _ = self.select_model(profile)
+        tool_mode = self.config.get("tool_mode", "native")
+        if tool_mode not in ("native", "json"):
+            raise ModelError(f"Unsupported tool mode: {tool_mode}")
+        api_key_env = self.config.get("api_key_env", "OPENAI_API_KEY")
+        api_key = os.environ.get(api_key_env)
+        if not api_key:
+            raise ModelError(f"API key environment variable {api_key_env} is not set")
+        request_messages = messages
+        if tools and tool_mode == "json":
+            available_tools = {
+                tool.name: {
+                    "description": tool.description,
+                    "parameters": tool.parameters,
+                }
+                for tool in tools
+            }
+            instruction = (
+                "Available tools (callable modules): "
+                + json.dumps(available_tools, ensure_ascii=False)
+                + "\nWhen a tool is needed, respond with only a JSON object in this shape: "
+                + '{"tool":"tool.name","arguments":{...}}. '
+                + "Use one of the exact available tool names. Do not execute the tool yourself. "
+                + "When no tool is needed, answer normally."
+            )
+            request_messages = [
+                {"role": "system", "content": instruction},
+                *messages,
+            ]
+        payload: dict[str, Any] = {"model": model, "messages": request_messages}
+        if tools and tool_mode == "native":
+            payload["tools"] = [{"type": "function", "function": {"name": t.name, "description": t.description, "parameters": t.parameters}} for t in tools]
+            payload["tool_choice"] = "auto"
+        base_url = self.config.get("base_url", "https://api.openai.com/v1").rstrip("/")
+        endpoint = self.config.get("endpoint", "/chat/completions")
+        endpoint_path = "/" + endpoint.lstrip("/")
+        base_path = urllib.parse.urlparse(base_url).path.rstrip("/")
+        if base_path and endpoint_path.startswith(base_path + "/"):
+            endpoint_path = endpoint_path[len(base_path):]
+        url = f"{base_url}{endpoint_path}"
+        request = urllib.request.Request(
+            url,
+            data=json.dumps(payload).encode("utf-8"),
+            headers={
+                "Authorization": f"Bearer {api_key}",
+                "Content-Type": "application/json",
+                "User-Agent": "modular-agent-mvp/0.1.0 (OpenAI-compatible client)",
+            },
+            method="POST",
+        )
+        try:
+            with urllib.request.urlopen(request, timeout=self.config.get("timeout", 90)) as response:
+                data = json.loads(response.read().decode("utf-8"))
+        except urllib.error.HTTPError as error:
+            detail = error.read().decode("utf-8", errors="replace")
+            raise ModelError(f"Model API returned HTTP {error.code}: {detail}") from error
+        except (urllib.error.URLError, TimeoutError) as error:
+            raise ModelError(f"Model API request failed: {error}") from error
+        try:
+            message = data["choices"][0]["message"]
+            calls = [ToolCall(id=c["id"], name=c["function"]["name"], arguments=json.loads(c["function"].get("arguments") or "{}")) for c in message.get("tool_calls", [])]
+            if tools and tool_mode == "json" and not calls and message.get("content"):
+                content = message["content"].strip()
+                if content.startswith("{"):
+                    try:
+                        action = json.loads(content)
+                    except json.JSONDecodeError:
+                        action = None
+                    if isinstance(action, dict) and isinstance(action.get("tool"), str):
+                        name = action["tool"]
+                        arguments = action.get("arguments", {})
+                        valid_names = {tool.name for tool in tools}
+                        if name in valid_names and isinstance(arguments, dict):
+                            calls.append(ToolCall(id="json-tool-call-1", name=name, arguments=arguments))
+                            message = {**message, "tool_calls": [{
+                                "id": "json-tool-call-1",
+                                "type": "function",
+                                "function": {"name": name, "arguments": json.dumps(arguments, ensure_ascii=False)},
+                            }]}
+                            message["content"] = None
+            return ModelResult(content=message.get("content"), tool_calls=calls, assistant_message=message, model=model)
+        except (KeyError, IndexError, TypeError, json.JSONDecodeError) as error:
+            raise ModelError(f"Unexpected OpenAI-compatible response: {error}") from error

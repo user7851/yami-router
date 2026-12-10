@@ -1,0 +1,29 @@
+{
+  "core": {
+    "base_url": "https://api.cheat-ai.shop/v1",
+    "endpoint": "/v1/chat/completions",
+    "api_key_env": "API_KEY",
+    "tool_mode": "native",
+    "models": {
+      "fast": "claude-opus-5-5",
+      "medium": "claude-opus-5-5",
+      "hard": "claude-opus-5-5"
+    },
+    "profile_order": ["fast", "medium", "hard"],
+    "timeout": 90
+  },
+  "router": {
+    "defaults": {
+      "profile": "medium",
+      "max_steps": 8,
+      "system": "You are a helpful assistant. Use available tools when useful."
+    },
+    "modules": [],
+    "mcp_config": "config/mcp.json",
+    "block_type": "answer",
+    "routes": [
+      {"type": "answer", "to": "caller"}
+    ],
+    "session_dir": "./data/sessions"
+  }
+}

@@ -1,0 +1,23 @@
+{
+  "servers": [
+    {
+      "name": "filesystem",
+      "status": "enabled",
+      "transport": "stdio",
+      "command": "npx",
+      "args": ["-y", "@modelcontextprotocol/server-filesystem", "."],
+      "cwd": "."
+    },
+    {
+      "name": "shell",
+      "status": "disabled",
+      "transport": "stdio",
+      "command": "uvx",
+      "args": ["mcp-shell-server==1.1.15"],
+      "cwd": ".",
+      "env": {
+        "ALLOW_COMMANDS": "git,python,pytest,uv,npm,npx,node,rg,ls,dir,type,where,findstr,echo"
+      }
+    }
+  ]
+}

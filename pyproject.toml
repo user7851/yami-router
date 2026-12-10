@@ -1,0 +1,31 @@
+[build-system]
+requires = ["setuptools>=68"]
+build-backend = "setuptools.build_meta"
+
+[project]
+name = "modular-agent-mvp"
+version = "0.1.0"
+description = "Configurable modular agent router with an OpenAI-compatible model core"
+readme = "README.md"
+requires-python = ">=3.11"
+dependencies = [
+    "mcp>=1.0,<2",
+]
+
+[project.scripts]
+modagent = "modular_agent.cli:main"
+
+[project.entry-points."modular_agent.modules"]
+calculator = "modular_agent.modules.calculator:CalculatorModule"
+
+[tool.setuptools.packages.find]
+where = ["src"]
+
+[tool.pytest.ini_options]
+pythonpath = ["src"]
+testpaths = ["tests"]
+
+[dependency-groups]
+dev = [
+    "pytest>=9.2.0",
+]

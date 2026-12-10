@@ -1,0 +1,174 @@
+from __future__ import annotations
+
+import json
+import threading
+from http.server import BaseHTTPRequestHandler, HTTPServer
+
+from modular_agent.config import DEFAULT_CONFIG
+from modular_agent.core import OpenAICompatibleCore
+from modular_agent.protocol import Request, ToolSpec
+from modular_agent.router import Router
+
+
+class Handler(BaseHTTPRequestHandler):
+    seen = {}
+
+    responses = []
+
+    def do_POST(self):
+        Handler.seen["path"] = self.path
+        Handler.seen["auth"] = self.headers.get("Authorization")
+        payload = json.loads(self.rfile.read(int(self.headers["Content-Length"])))
+        Handler.seen["body"] = payload
+        if Handler.responses:
+            response = Handler.responses.pop(0)
+        elif payload.get("tools") and not any(message.get("role") == "tool" for message in payload["messages"]):
+            response = {"choices": [{"message": {
+                "role": "assistant",
+                "content": None,
+                "tool_calls": [{"id": "call1", "type": "function", "function": {
+                    "name": "calculator.evaluate",
+                    "arguments": json.dumps({"expression": "6 * 7"}),
+                }}],
+            }}]}
+        else:
+            response = {"choices": [{"message": {"role": "assistant", "content": "42"}}]}
+        body = json.dumps(response).encode()
+        self.send_response(200)
+        self.send_header("Content-Type", "application/json")
+        self.send_header("Content-Length", str(len(body)))
+        self.end_headers()
+        self.wfile.write(body)
+
+    def log_message(self, format, *args):
+        pass
+
+
+def test_router_completes_http_tool_call_cycle(tmp_path, monkeypatch):
+    Handler.responses = []
+    server = HTTPServer(("127.0.0.1", 0), Handler)
+    thread = threading.Thread(target=server.serve_forever, daemon=True)
+    thread.start()
+    try:
+        monkeypatch.setenv("TEST_AGENT_KEY", "test-secret")
+        config = json.loads(json.dumps(DEFAULT_CONFIG))
+        config["core"].update({
+            "base_url": f"http://127.0.0.1:{server.server_port}/v1",
+            "endpoint": "/v1/chat/completions",
+            "api_key_env": "TEST_AGENT_KEY",
+            "models": {"medium": "demo"},
+        })
+        config["router"]["session_dir"] = str(tmp_path)
+        config["router"]["modules"] = ["calculator"]
+        router = Router(config, core=OpenAICompatibleCore(config["core"]))
+        events = list(router.run(Request("calculate", profile="medium", session_id="http-cycle")))
+        assert [event.event for event in events] == ["block", "finished"]
+        assert events[0].block.content == "42"
+        assert events[1].status == "completed"
+        rows = [json.loads(line) for line in (tmp_path / "http-cycle.jsonl").read_text(encoding="utf-8").splitlines()]
+        assert any(row["event"] == "tool" and row["name"] == "calculator.evaluate" and row["result"] == {"result": 42} for row in rows)
+        assert Handler.seen["body"]["messages"][-2]["role"] == "assistant"
+        assert Handler.seen["body"]["messages"][-1]["role"] == "tool"
+        assert json.loads(Handler.seen["body"]["messages"][-1]["content"]) == {"result": 42}
+        assert "Authorization" not in json.dumps(rows)
+    finally:
+        server.shutdown()
+        thread.join(timeout=2)
+        server.server_close()
+
+
+def test_core_json_tool_mode_parses_structured_action(monkeypatch):
+    Handler.responses = [{"choices": [{"message": {
+        "role": "assistant",
+        "content": '{"tool":"calculator.evaluate","arguments":{"expression":"6 * 7"}}',
+    }}]}]
+    server = HTTPServer(("127.0.0.1", 0), Handler)
+    thread = threading.Thread(target=server.serve_forever, daemon=True)
+    thread.start()
+    try:
+        monkeypatch.setenv("TEST_AGENT_KEY", "test-secret")
+        core = OpenAICompatibleCore({
+            "base_url": f"http://127.0.0.1:{server.server_port}/v1",
+            "api_key_env": "TEST_AGENT_KEY",
+            "tool_mode": "json",
+            "models": {"fast": "demo"},
+        })
+        tool = ToolSpec("calculator.evaluate", "Evaluate arithmetic.", {
+            "type": "object",
+            "properties": {"expression": {"type": "string"}},
+            "required": ["expression"],
+            "additionalProperties": False,
+        })
+        result = core.complete([{"role": "user", "content": "calculate"}], "fast", [tool])
+        assert len(result.tool_calls) == 1
+        assert result.tool_calls[0].name == "calculator.evaluate"
+        assert result.tool_calls[0].arguments == {"expression": "6 * 7"}
+        assert result.content is None
+        assert "tools" not in Handler.seen["body"]
+        assert "calculator.evaluate" in Handler.seen["body"]["messages"][0]["content"]
+    finally:
+        server.shutdown()
+        thread.join(timeout=2)
+        server.server_close()
+
+
+def test_core_sends_tool_schema_for_function_calling(monkeypatch):
+    Handler.responses = [{"choices": [{"message": {"role": "assistant", "content": "ok"}}]}]
+    server = HTTPServer(("127.0.0.1", 0), Handler)
+    thread = threading.Thread(target=server.serve_forever, daemon=True)
+    thread.start()
+    try:
+        monkeypatch.setenv("TEST_AGENT_KEY", "test-secret")
+        core = OpenAICompatibleCore({
+            "base_url": f"http://127.0.0.1:{server.server_port}/v1",
+            "endpoint": "/v1/chat/completions",
+            "api_key_env": "TEST_AGENT_KEY",
+            "models": {"fast": "demo"},
+            "profile_order": ["fast", "medium", "hard"],
+        })
+        tool = ToolSpec("calculator.evaluate", "Evaluate arithmetic.", {
+            "type": "object",
+            "properties": {"expression": {"type": "string"}},
+            "required": ["expression"],
+            "additionalProperties": False,
+        })
+        result = core.complete([{"role": "user", "content": "calculate"}], "fast", [tool])
+        assert result.content == "ok"
+        assert Handler.seen["body"]["tool_choice"] == "auto"
+        assert Handler.seen["body"]["tools"] == [{
+            "type": "function",
+            "function": {
+                "name": "calculator.evaluate",
+                "description": "Evaluate arithmetic.",
+                "parameters": tool.parameters,
+            },
+        }]
+    finally:
+        server.shutdown()
+        thread.join(timeout=2)
+        server.server_close()
+
+
+def test_core_calls_openai_compatible_api(monkeypatch):
+    Handler.responses = [{"choices": [{"message": {"role": "assistant", "content": "ok"}}]}]
+    server = HTTPServer(("127.0.0.1", 0), Handler)
+    thread = threading.Thread(target=server.serve_forever, daemon=True)
+    thread.start()
+    try:
+        monkeypatch.setenv("TEST_AGENT_KEY", "test-secret")
+        core = OpenAICompatibleCore({
+            "base_url": f"http://127.0.0.1:{server.server_port}/v1",
+            "endpoint": "/v1/chat/completions",
+            "api_key_env": "TEST_AGENT_KEY",
+            "models": {"fast": "demo"},
+            "profile_order": ["fast", "medium", "hard"],
+        })
+        result = core.complete([{"role": "user", "content": "hi"}], "fast", [])
+        assert result.content == "ok"
+        assert Handler.seen["path"] == "/v1/chat/completions"
+        assert Handler.seen["auth"] == "Bearer test-secret"
+        assert Handler.seen["body"]["model"] == "demo"
+    finally:
+        server.shutdown()
+        thread.join(timeout=2)
+        server.server_close()
