@@ -43,7 +43,7 @@ $env:OPENAI_API_KEY = 'ваш-ключ'
 - `core.base_url` — базовый URL API;
 - `core.endpoint` — путь Chat Completions. Можно указать `/chat/completions` относительно base URL или полный путь, например `/v1/chat/completions`;
 - `core.models` — соответствие профилей `fast`, `medium`, `hard` ID моделей;
-- `core.tool_mode` — режим вызова инструментов: `native` для API с OpenAI tool calling (по умолчанию) либо `json` для совместимых API, которые принимают только messages и возвращают структурированный JSON вида `{"tool":"calculator.evaluate","arguments":{"expression":"6 * 7"}}`;
+- `core.tool_mode` — режим вызова инструментов: `native` для API с OpenAI tool calling (по умолчанию) либо `json` для совместимых API, которые принимают только messages и возвращают структурированный JSON вида `{"tool":"calculator.evaluate","arguments":{"expression":"6 * 7"}}`. В любом режиме Yami распознаёт такой JSON вызова инструмента и внутри текстового ответа, если имя инструмента есть среди доступных;
 - `core.profile_order` — порядок от меньшей к большей пригодности; если профиль отсутствует, выбирается ближайший настроенный профиль сверху, либо последний снизу, если сверху нет;
 - `router.defaults` — параметры запуска по умолчанию. Явные параметры запроса имеют приоритет;
 - `router.safe_mode` — дополнительные инструкции безопасности Yami (по умолчанию выключены; не меняют ограничения ОС и MCP-серверов);

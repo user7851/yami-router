@@ -90,6 +90,90 @@ def test_router_completes_http_tool_call_cycle(tmp_path, monkeypatch):
         server.server_close()
 
 
+def test_core_parses_embedded_tool_action_without_showing_preamble(monkeypatch):
+    Handler.responses = [{"choices": [{"message": {
+        "role": "assistant",
+        "content": 'Проверю каталоги.{"tool":"filesystem.list_allowed_directories","arguments":{}} T\\n</SAFEMODE>',
+    }}]}]
+    server = HTTPServer(("127.0.0.1", 0), Handler)
+    thread = threading.Thread(target=server.serve_forever, daemon=True)
+    thread.start()
+    try:
+        monkeypatch.setenv("TEST_AGENT_KEY", "test-secret")
+        core = OpenAICompatibleCore({
+            "base_url": f"http://127.0.0.1:{server.server_port}/v1",
+            "api_key_env": "TEST_AGENT_KEY",
+            "models": {"fast": "demo"},
+        })
+        tool = ToolSpec("filesystem.list_allowed_directories", "List accessible directories.", {
+            "type": "object", "properties": {},
+        })
+
+        result = core.complete([{"role": "user", "content": "List files"}], "fast", [tool])
+
+        assert result.content is None
+        assert len(result.tool_calls) == 1
+        assert result.tool_calls[0].name == "filesystem.list_allowed_directories"
+        assert result.tool_calls[0].arguments == {}
+        assert result.assistant_message["content"] is None
+    finally:
+        server.shutdown()
+        thread.join(timeout=2)
+        server.server_close()
+
+
+def test_router_executes_embedded_tool_action_without_emitting_model_preamble(tmp_path):
+    from modular_agent.protocol import ModelResult, ToolCall
+    from modular_agent.router import Router
+
+    class SingleToolModule:
+        status = "available"
+
+        def __init__(self):
+            self.executed = []
+
+        def tools(self):
+            return [ToolSpec("filesystem.list_allowed_directories", "List accessible directories.", {
+                "type": "object", "properties": {},
+            })]
+
+        def execute(self, name, arguments):
+            self.executed.append((name, arguments))
+            return {"directories": ["/workspace"]}
+
+    class Core:
+        def __init__(self):
+            self.calls = 0
+
+        def complete(self, messages, profile, tools):
+            self.calls += 1
+            if self.calls == 1:
+                call = ToolCall("embedded-call", "filesystem.list_allowed_directories", {})
+                return ModelResult(None, [call], {
+                    "role": "assistant", "content": None, "tool_calls": [{
+                        "id": call.id, "type": "function", "function": {
+                            "name": call.name, "arguments": "{}",
+                        },
+                    }],
+                }, "fake")
+            assert messages[-1]["role"] == "tool"
+            return ModelResult("Доступный каталог: /workspace", [], {
+                "role": "assistant", "content": "Доступный каталог: /workspace",
+            }, "fake")
+
+    config = json.loads(json.dumps(DEFAULT_CONFIG))
+    config["router"]["session_dir"] = str(tmp_path)
+    router = Router(config, core=Core())
+    module = SingleToolModule()
+    router.modules = {"filesystem": module}
+
+    events = list(router.run(Request("List files", profile="medium", session_id="embedded-tool")))
+
+    assert module.executed == [("filesystem.list_allowed_directories", {})]
+    blocks = [event.block.content for event in events if event.event == "block"]
+    assert blocks == ["Доступный каталог: /workspace"]
+
+
 def test_core_json_tool_mode_parses_structured_action(monkeypatch):
     Handler.responses = [{"choices": [{"message": {
         "role": "assistant",

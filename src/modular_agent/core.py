@@ -14,6 +14,24 @@ class ModelError(RuntimeError):
     pass
 
 
+def _embedded_tool_action(content: str, valid_names: set[str]) -> tuple[str, dict[str, Any]] | None:
+    decoder = json.JSONDecoder()
+    for index, character in enumerate(content):
+        if character != "{":
+            continue
+        try:
+            action, _ = decoder.raw_decode(content, index)
+        except json.JSONDecodeError:
+            continue
+        if not isinstance(action, dict) or not isinstance(action.get("tool"), str):
+            continue
+        name = action["tool"]
+        arguments = action.get("arguments", {})
+        if name in valid_names and isinstance(arguments, dict):
+            return name, arguments
+    return None
+
+
 class OpenAICompatibleCore:
     """Provider-neutral adapter for the OpenAI Chat Completions-compatible API."""
 
@@ -121,25 +139,20 @@ class OpenAICompatibleCore:
                         for call in message.get("tool_calls", [])
                     ],
                 }
-            if tools and tool_mode == "json" and not calls and message.get("content"):
-                content = message["content"].strip()
-                if content.startswith("{"):
-                    try:
-                        action = json.loads(content)
-                    except json.JSONDecodeError:
-                        action = None
-                    if isinstance(action, dict) and isinstance(action.get("tool"), str):
-                        name = action["tool"]
-                        arguments = action.get("arguments", {})
-                        valid_names = {tool.name for tool in tools}
-                        if name in valid_names and isinstance(arguments, dict):
-                            calls.append(ToolCall(id="json-tool-call-1", name=name, arguments=arguments))
-                            message = {**message, "tool_calls": [{
-                                "id": "json-tool-call-1",
-                                "type": "function",
-                                "function": {"name": name, "arguments": json.dumps(arguments, ensure_ascii=False)},
-                            }]}
-                            message["content"] = None
+            if tools and not calls and message.get("content"):
+                action = _embedded_tool_action(
+                    message["content"],
+                    {tool.name for tool in tools},
+                )
+                if action is not None:
+                    name, arguments = action
+                    calls.append(ToolCall(id="json-tool-call-1", name=name, arguments=arguments))
+                    message = {**message, "tool_calls": [{
+                        "id": "json-tool-call-1",
+                        "type": "function",
+                        "function": {"name": name, "arguments": json.dumps(arguments, ensure_ascii=False)},
+                    }]}
+                    message["content"] = None
             usage = data.get("usage") or {}
             return ModelResult(
                 content=message.get("content"),
