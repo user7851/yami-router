@@ -3,6 +3,8 @@ __pycache__/
 *.py[cod]
 .pytest_cache/
 agent.config.json
+project/agent.config.json
 data/sessions/
+project/data/sessions/
 .opencode/
 *.egg-info/

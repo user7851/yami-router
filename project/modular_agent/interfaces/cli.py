@@ -10,9 +10,9 @@ from dataclasses import asdict
 from pathlib import Path
 from typing import Any
 
-from .config import load_config
-from .protocol import Request
-from .router import Router
+from ..configuration.loader import load_config
+from ..contracts.protocol import Request
+from ..routing.router import Router
 
 
 def _paint(text: str, code: str) -> str:

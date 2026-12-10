@@ -10,7 +10,7 @@ from typing import Any
 from mcp import ClientSession, StdioServerParameters
 from mcp.client.stdio import stdio_client
 
-from .protocol import ToolSpec
+from ..contracts.protocol import ToolSpec
 
 
 logger = logging.getLogger(__name__)

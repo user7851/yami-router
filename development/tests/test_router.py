@@ -3,10 +3,10 @@ from __future__ import annotations
 import json
 from types import SimpleNamespace
 
-from modular_agent.config import DEFAULT_CONFIG
-from modular_agent.core import OpenAICompatibleCore
-from modular_agent.protocol import ModelResult, ToolCall
-from modular_agent.router import Router, _TaggedBlockStream
+from modular_agent.configuration.loader import DEFAULT_CONFIG
+from modular_agent.model.core import OpenAICompatibleCore
+from modular_agent.contracts.protocol import ModelResult, ToolCall
+from modular_agent.routing.router import Router, _TaggedBlockStream
 
 
 class FakeCore:

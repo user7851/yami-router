@@ -3,9 +3,9 @@ from __future__ import annotations
 import json
 from pathlib import Path
 
-from modular_agent import cli
-from modular_agent.config import DEFAULT_CONFIG
-from modular_agent.router import Router
+from modular_agent.interfaces import cli
+from modular_agent.configuration.loader import DEFAULT_CONFIG
+from modular_agent.routing.router import Router
 
 
 class FakeMCPServer:
@@ -22,7 +22,7 @@ class FakeMCPServer:
 
 
 def test_development_profile_keeps_shell_allowlist_restricted():
-    profile_path = Path(__file__).parents[1] / "mcp-profiles" / "development.json"
+    profile_path = Path(__file__).parents[2] / "project" / "mcp-profiles" / "custom" / "development.json"
     profile = json.loads(profile_path.read_text(encoding="utf-8"))
     servers = {server["name"]: server for server in profile["servers"]}
     shell = servers["shell"]
@@ -37,7 +37,7 @@ def test_router_uses_default_mcp_config(tmp_path, monkeypatch):
     mcp_config.write_text(json.dumps({"servers": [
         {"name": "default", "status": "enabled", "transport": "stdio", "command": "noop"}
     ]}), encoding="utf-8")
-    monkeypatch.setattr("modular_agent.router.MCPServer", FakeMCPServer)
+    monkeypatch.setattr("modular_agent.routing.router.MCPServer", FakeMCPServer)
     config = json.loads(json.dumps(DEFAULT_CONFIG))
     config["router"]["mcp_config"] = str(mcp_config)
 

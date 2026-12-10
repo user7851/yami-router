@@ -13,9 +13,9 @@ from datetime import datetime, timezone
 from pathlib import Path
 from typing import Any, Iterator
 
-from .core import OpenAICompatibleCore
-from .mcp_client import MCPServer
-from .protocol import Block, Event, Request
+from ..model.core import OpenAICompatibleCore
+from ..tools.mcp_client import MCPServer
+from ..contracts.protocol import Block, Event, Request
 
 
 class _TaggedBlockStream:
@@ -78,7 +78,7 @@ class Router:
 
     def _load_modules(self) -> None:
         wanted = self.config.get("router", {}).get("modules", [])
-        builtin = {"calculator": "modular_agent.modules.calculator:CalculatorModule"}
+        builtin = {"calculator": "modular_agent.tools.calculator:CalculatorModule"}
         try:
             eps = importlib.metadata.entry_points()
             group = eps.select(group="modular_agent.modules") if hasattr(eps, "select") else eps.get("modular_agent.modules", [])
@@ -109,7 +109,7 @@ class Router:
 
     def _load_mcp_servers(self) -> None:
         router_config = self.config.get("router", {})
-        config_path = Path(router_config.get("mcp_config", "mcp.json"))
+        config_path = Path(router_config.get("mcp_config", "mcp-profiles/default-mcp.json"))
         if not config_path.is_absolute():
             config_path = Path.cwd() / config_path
         if not config_path.exists():

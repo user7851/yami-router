@@ -2,7 +2,8 @@ from __future__ import annotations
 
 import sys
 
-from modular_agent.mcp_client import MCPServer
+from modular_agent.tools.mcp_client import MCPServer
+from modular_agent.routing import router as router_module
 
 
 def test_stdio_mcp_server_defaults_working_directory_to_current_directory(monkeypatch, tmp_path):
@@ -18,8 +19,6 @@ def test_stdio_mcp_server_defaults_working_directory_to_current_directory(monkey
 
 def test_router_preserves_explicit_mcp_cwd(monkeypatch, tmp_path):
     import json
-
-    from modular_agent import router as router_module
 
     explicit_cwd = tmp_path / "custom"
     config_path = tmp_path / "mcp.json"
@@ -43,8 +42,6 @@ def test_router_preserves_explicit_mcp_cwd(monkeypatch, tmp_path):
 def test_router_supplies_project_cwd_to_mcp_servers(monkeypatch, tmp_path):
     import json
 
-    from modular_agent import router as router_module
-
     config_path = tmp_path / "mcp.json"
     config_path.write_text(json.dumps({"servers": [{"name": "probe", "status": "enabled", "command": "probe"}]}), encoding="utf-8")
     captured = {}
@@ -67,8 +64,6 @@ def test_router_supplies_project_cwd_to_mcp_servers(monkeypatch, tmp_path):
 
 def test_router_resolves_relative_mcp_cwd_against_project(monkeypatch, tmp_path):
     import json
-
-    from modular_agent import router as router_module
 
     config_path = tmp_path / "mcp.json"
     config_path.write_text(json.dumps({"servers": [{"name": "probe", "status": "enabled", "command": "probe", "cwd": "subdir"}]}), encoding="utf-8")

@@ -13,18 +13,15 @@ dependencies = [
 ]
 
 [project.scripts]
-modagent = "modular_agent.cli:main"
-yami = "modular_agent.cli:main"
+modagent = "modular_agent.interfaces.cli:main"
+yami = "modular_agent.interfaces.cli:main"
 
 [project.entry-points."modular_agent.modules"]
-calculator = "modular_agent.modules.calculator:CalculatorModule"
+calculator = "modular_agent.tools.calculator:CalculatorModule"
 
 [tool.setuptools.packages.find]
-where = ["src"]
-
-[tool.pytest.ini_options]
-pythonpath = ["src"]
-testpaths = ["tests"]
+where = ["."]
+include = ["modular_agent*"]
 
 [dependency-groups]
 dev = [

@@ -40,8 +40,8 @@ DEFAULT_CONFIG: dict[str, Any] = {
         "max_runtime_seconds": 1800,
         "usage_tracking": True,
         "modules": [],
-        "mcp_config": "mcp.json",
-        "mcp_profiles_dir": "mcp-profiles",
+        "mcp_config": "mcp-profiles/default-mcp.json",
+        "mcp_profiles_dir": "mcp-profiles/custom",
         "routes": [{"type": "answer", "to": "caller"}],
         "session_dir": "./data/sessions",
     },
@@ -53,6 +53,8 @@ def project_root() -> Path:
     for parent in source.parents:
         if (parent / "pyproject.toml").is_file():
             return parent
+        if (parent / "project" / "pyproject.toml").is_file():
+            return parent / "project"
     return source.parents[1]
 
 

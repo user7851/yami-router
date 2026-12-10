@@ -4,31 +4,36 @@ import json
 import os
 from pathlib import Path
 
-from modular_agent import cli
-from modular_agent.config import load_config
-from modular_agent import config as config_module
-from modular_agent.protocol import Block, Event
+from modular_agent.interfaces import cli
+from modular_agent.configuration import loader as config_module
+from modular_agent.configuration.loader import load_config
+from modular_agent.contracts.protocol import Block, Event
 
 
 def test_default_config_paths_are_relative_to_installed_project(monkeypatch, tmp_path):
+    project = tmp_path / "project"
+    project.mkdir()
     monkeypatch.chdir(tmp_path)
     monkeypatch.delenv("MODAGENT_CONFIG", raising=False)
-    monkeypatch.setattr(config_module, "project_root", lambda: tmp_path)
-    (tmp_path / "mcp.json").write_text('{"servers": []}', encoding="utf-8")
+    monkeypatch.setattr(config_module, "project_root", lambda: project)
+    (project / "mcp-profiles").mkdir()
+    (project / "mcp-profiles" / "default-mcp.json").write_text('{"servers": []}', encoding="utf-8")
 
     config = load_config()
-    root = tmp_path
+    root = project
 
-    assert config["router"]["mcp_config"] == str(root / "mcp.json")
-    assert config["router"]["mcp_profiles_dir"] == str(root / "mcp-profiles")
+    assert config["router"]["mcp_config"] == str(root / "mcp-profiles" / "default-mcp.json")
+    assert config["router"]["mcp_profiles_dir"] == str(root / "mcp-profiles" / "custom")
     assert config["router"]["session_dir"] == str(root / "data" / "sessions")
     assert config["router"]["mcp_cwd"] == str(root)
 
 
 def test_loads_project_env_without_overriding_existing_environment(monkeypatch, tmp_path):
-    monkeypatch.setattr(config_module, "project_root", lambda: tmp_path)
-    (tmp_path / "agent.config.json").write_text("{}", encoding="utf-8")
-    (tmp_path / ".env").write_text('YAMI_TEST_ENV="file-value"\nYAMI_EXISTING_ENV=file-value\n', encoding="utf-8")
+    project = tmp_path / "project"
+    project.mkdir()
+    monkeypatch.setattr(config_module, "project_root", lambda: project)
+    (project / "agent.config.json").write_text("{}", encoding="utf-8")
+    (project / ".env").write_text('YAMI_TEST_ENV="file-value"\nYAMI_EXISTING_ENV=file-value\n', encoding="utf-8")
     monkeypatch.setenv("YAMI_EXISTING_ENV", "environment-value")
     monkeypatch.delenv("YAMI_TEST_ENV", raising=False)
 
@@ -40,8 +45,8 @@ def test_loads_project_env_without_overriding_existing_environment(monkeypatch, 
 
 def test_custom_config_relative_paths_use_config_directory(monkeypatch, tmp_path):
     monkeypatch.delenv("MODAGENT_CONFIG", raising=False)
-    config_dir = tmp_path / "project"
-    config_dir.mkdir()
+    config_dir = tmp_path / "project" / "config"
+    config_dir.mkdir(parents=True)
     config_file = config_dir / "agent.json"
     config_file.write_text(json.dumps({"router": {"mcp_config": "settings/mcp.json", "session_dir": "data/sessions"}}), encoding="utf-8")
     monkeypatch.chdir(tmp_path)

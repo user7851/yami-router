@@ -4,10 +4,10 @@ import json
 import threading
 from http.server import BaseHTTPRequestHandler, HTTPServer
 
-from modular_agent.config import DEFAULT_CONFIG
-from modular_agent.core import OpenAICompatibleCore
-from modular_agent.protocol import Request, ToolSpec
-from modular_agent.router import Router
+from modular_agent.configuration.loader import DEFAULT_CONFIG
+from modular_agent.model.core import OpenAICompatibleCore
+from modular_agent.contracts.protocol import Request, ToolSpec
+from modular_agent.routing.router import Router
 
 
 class Handler(BaseHTTPRequestHandler):
@@ -150,8 +150,8 @@ def test_core_parses_embedded_tool_action_without_showing_preamble(monkeypatch):
 
 
 def test_router_executes_embedded_tool_action_without_emitting_model_preamble(tmp_path):
-    from modular_agent.protocol import ModelResult, ToolCall
-    from modular_agent.router import Router
+    from modular_agent.contracts.protocol import ModelResult, ToolCall
+    from modular_agent.routing.router import Router
 
     class SingleToolModule:
         status = "available"

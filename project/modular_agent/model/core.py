@@ -7,7 +7,7 @@ import urllib.parse
 import urllib.request
 from typing import Any, Callable
 
-from .protocol import ModelResult, ToolCall, ToolSpec
+from ..contracts.protocol import ModelResult, ToolCall, ToolSpec
 
 
 class ModelError(RuntimeError):

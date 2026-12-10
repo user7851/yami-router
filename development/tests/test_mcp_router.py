@@ -3,9 +3,9 @@ from __future__ import annotations
 import json
 from types import SimpleNamespace
 
-from modular_agent.config import DEFAULT_CONFIG
-from modular_agent.protocol import ModelResult, ToolCall, ToolSpec
-from modular_agent.router import Router
+from modular_agent.configuration.loader import DEFAULT_CONFIG
+from modular_agent.contracts.protocol import ModelResult, ToolCall, ToolSpec
+from modular_agent.routing.router import Router
 
 
 class FakeMCPServer:
@@ -49,7 +49,7 @@ def test_router_loads_enabled_stdio_server_from_single_config_and_dispatches(tmp
         {"name": "off", "status": "disabled", "transport": "stdio", "command": "never"},
         {"name": "echo", "status": "enabled", "transport": "stdio", "command": "python", "args": []},
     ]}), encoding="utf-8")
-    monkeypatch.setattr("modular_agent.router.MCPServer", FakeMCPServer)
+    monkeypatch.setattr("modular_agent.routing.router.MCPServer", FakeMCPServer)
     config = json.loads(json.dumps(DEFAULT_CONFIG))
     config["router"].update({"modules": [], "mcp_config": str(mcp_config), "session_dir": str(tmp_path / "sessions")})
 

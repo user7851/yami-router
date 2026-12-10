@@ -4,7 +4,7 @@ import ast
 import operator
 from typing import Any
 
-from modular_agent.protocol import ToolSpec
+from modular_agent.contracts.protocol import ToolSpec
 
 
 class CalculatorModule:
