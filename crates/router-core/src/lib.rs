@@ -67,6 +67,78 @@ impl fmt::Display for IdError {
 
 impl std::error::Error for IdError {}
 
+macro_rules! define_id_type {
+    ($name:ident) => {
+        #[derive(Clone, Debug, Eq, Hash, PartialEq, Serialize, Deserialize)]
+        #[serde(transparent)]
+        pub struct $name(OpaqueId);
+
+        impl $name {
+            pub fn new(value: impl Into<String>) -> Result<Self, IdError> {
+                OpaqueId::new(value).map(Self)
+            }
+
+            pub fn as_str(&self) -> &str {
+                self.0.as_str()
+            }
+
+            pub fn into_opaque(self) -> OpaqueId {
+                self.0
+            }
+        }
+
+        impl fmt::Display for $name {
+            fn fmt(&self, formatter: &mut fmt::Formatter<'_>) -> fmt::Result {
+                formatter.write_str(self.as_str())
+            }
+        }
+
+        impl std::str::FromStr for $name {
+            type Err = IdError;
+
+            fn from_str(value: &str) -> Result<Self, Self::Err> {
+                Self::new(value)
+            }
+        }
+
+        impl From<$name> for OpaqueId {
+            fn from(value: $name) -> Self {
+                value.0
+            }
+        }
+    };
+}
+
+define_id_type!(ModuleId);
+define_id_type!(GenerationId);
+define_id_type!(RuntimeId);
+define_id_type!(InvocationId);
+define_id_type!(RequestId);
+define_id_type!(TaskId);
+define_id_type!(EventId);
+define_id_type!(TransferId);
+define_id_type!(BranchId);
+define_id_type!(BranchGroupId);
+define_id_type!(DiagnosticId);
+define_id_type!(RouterInstanceId);
+define_id_type!(ConnectionNonce);
+
+#[derive(Clone, Debug, Default, Eq, PartialEq, Serialize, Deserialize)]
+pub struct CausalContext {
+    #[serde(skip_serializing_if = "Option::is_none")]
+    pub runtime_id: Option<RuntimeId>,
+    #[serde(skip_serializing_if = "Option::is_none")]
+    pub parent_invocation_id: Option<InvocationId>,
+    #[serde(skip_serializing_if = "Option::is_none")]
+    pub parent_task_id: Option<TaskId>,
+    #[serde(skip_serializing_if = "Option::is_none")]
+    pub traceparent: Option<String>,
+    #[serde(skip_serializing_if = "Option::is_none")]
+    pub deadline_unix_ms: Option<i64>,
+    #[serde(skip_serializing_if = "Option::is_none")]
+    pub remaining_budget_ms: Option<u32>,
+}
+
 #[derive(Clone, Copy, Debug, Eq, PartialEq, Serialize, Deserialize)]
 #[serde(rename_all = "snake_case")]
 pub enum OutcomeKind {
@@ -159,8 +231,72 @@ impl std::error::Error for TerminalOutcomeError {}
 #[cfg(test)]
 mod tests {
     use super::{
-        CauseCategory, ExecutionKnowledge, IdError, OpaqueId, OutcomeKind, TerminalOutcome,
+        BranchGroupId, BranchId, CausalContext, CauseCategory, ConnectionNonce, DiagnosticId,
+        EventId, ExecutionKnowledge, GenerationId, IdError, InvocationId, ModuleId, OpaqueId,
+        OutcomeKind, RequestId, RouterInstanceId, RuntimeId, TaskId, TerminalOutcome, TransferId,
     };
+
+    #[test]
+    fn id_types_are_distinct_and_share_opaque_validation() {
+        let module_id = ModuleId::new("module:alpha").unwrap();
+        let invocation_id = InvocationId::new("module:alpha").unwrap();
+        assert_eq!(module_id.as_str(), invocation_id.as_str());
+        assert_eq!(module_id.to_string(), "module:alpha");
+        assert_eq!(module_id.into_opaque().as_str(), "module:alpha");
+
+        let rejected = [
+            GenerationId::new("").is_err(),
+            RuntimeId::new(" padded").is_err(),
+            RequestId::new("x".repeat(129)).is_err(),
+            TaskId::new("bad\u{7f}id").is_err(),
+            EventId::new("\n").is_err(),
+            TransferId::new(" ").is_err(),
+            BranchId::new("bad\u{1f}id").is_err(),
+            BranchGroupId::new("\t").is_err(),
+            DiagnosticId::new("\u{0}").is_err(),
+            RouterInstanceId::new(" ").is_err(),
+            ConnectionNonce::new("").is_err(),
+        ];
+        assert!(rejected.into_iter().all(|is_err| is_err));
+
+        let error = ModuleId::new(" ").unwrap_err();
+        assert_eq!(error, IdError::SurroundingWhitespace);
+    }
+
+    #[test]
+    fn typed_ids_serde_as_strings_and_validate_during_decode() {
+        let generation_id = GenerationId::new("epoch/7").unwrap();
+        let json = serde_json::to_string(&generation_id).unwrap();
+        assert_eq!(json, "\"epoch/7\"");
+        assert_eq!(
+            serde_json::from_str::<GenerationId>(&json).unwrap(),
+            generation_id
+        );
+        assert!(serde_json::from_str::<GenerationId>("\" padded\"").is_err());
+    }
+
+    #[test]
+    fn causal_context_keeps_optional_causal_references_distinct() {
+        let context = CausalContext {
+            runtime_id: Some(RuntimeId::new("runtime-1").unwrap()),
+            parent_invocation_id: Some(InvocationId::new("invoke-1").unwrap()),
+            parent_task_id: Some(TaskId::new("task-1").unwrap()),
+            traceparent: Some("00-trace-span-01".to_owned()),
+            deadline_unix_ms: Some(1_800_000_000_000),
+            remaining_budget_ms: Some(250),
+        };
+        let json = serde_json::to_value(&context).unwrap();
+        assert_eq!(json["runtime_id"], "runtime-1");
+        assert_eq!(json["parent_invocation_id"], "invoke-1");
+        assert_eq!(json["parent_task_id"], "task-1");
+        assert_eq!(
+            serde_json::from_value::<CausalContext>(json).unwrap(),
+            context
+        );
+
+        let empty = serde_json::to_value(CausalContext::default()).unwrap();
+        assert!(empty.as_object().unwrap().is_empty());
+    }
 
     #[test]
     fn terminal_outcome_round_trips_snake_case_semantics() {
