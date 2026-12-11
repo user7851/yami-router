@@ -35,6 +35,31 @@
       ]
     },
     {
+      "id": "binary64-rounded-numeric-equality",
+      "schema": {"type":"number","const":333333333.3333333},
+      "instances": [
+        {"value":333333333.33333329,"valid":true},
+        {"value":333333333.3333334,"valid":false}
+      ]
+    },
+    {
+      "id": "negative-zero-equals-positive-zero",
+      "schema": {"type":"number","const":0},
+      "instances": [
+        {"value":-0.0,"valid":true},
+        {"value":0,"valid":true}
+      ]
+    },
+    {
+      "id": "unique-items-binary64-numeric-equality",
+      "schema": {"type":"array","items":{"type":"number"},"uniqueItems":true},
+      "instances": [
+        {"value":[1,1.0],"valid":false},
+        {"value":[-0.0,0],"valid":false},
+        {"value":[1,2],"valid":true}
+      ]
+    },
+    {
       "id": "local-ref",
       "schema": {"$defs":{"label":{"type":"string","maxLength":4}},"$ref":"#/$defs/label"},
       "instances": [

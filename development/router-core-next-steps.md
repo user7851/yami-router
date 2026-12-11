@@ -59,7 +59,7 @@
 - [x] Сравнить wire/transport candidates в `development/protocol-stack-evaluation.md`; целевой выбор закреплён в `router-platform-specification.md` §3. Interoperability checks выполняются в ходе реализации.
 - [x] Подготовить initial protobuf IDL `development/protocol/router_module.proto`, protocol README и точный `router-json-schema-1` keyword/validation profile. Компиляция IDL и межъязыковые fixtures проверяются в ходе реализации.
 - [x] Составить проект conformance fixture matrix для success, streams, cancellation, routing, child runtimes, media и отказов — `development/protocol-conformance-plan.md`.
-- [x] Подготовить нормативный bounded JSON Schema profile `development/payload-schema-profile.md`; выбор и точные validation rules закреплены, межвалидаторная сверка выполняется в ходе реализации.
+- [x] Подготовить нормативный bounded JSON Schema profile `development/payload-schema-profile.md`; numeric semantics закрепляют binary64/JCS equality, а deterministic work budgets и best-effort deadline определены в §11. Межвалидаторная сверка и resource-limit vectors выполняются в ходе реализации.
 - [x] Подготовить общий проект delivery/cancellation semantics (`development/router-delivery-semantics.md`) для invocation, module requests, source events и child runtime create/result.
 - [x] Сформирован проект минимального semantic profile v1 — `development/router-v1-semantic-profile.md`; после уточнения цели владельца он считается лишь ранним вариантом реализации, не целевым архитектурным профилем.
 - [x] Подготовлен целевой проект долгосрочной платформы — `development/router-platform-foundation.md`.

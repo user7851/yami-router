@@ -1,14 +1,15 @@
 #!/usr/bin/env python3
-"""Run router-json-schema-1 golden vectors with Python jsonschema.
+"""Run router-json-schema-1 vectors with Python's JSON Schema validator.
 
-Requires the `jsonschema` package (Draft 2020-12 support). This is one
-implementation's result; cross-language agreement is checked by running the
-same JSON file in independent implementations.
+This is one implementation's result; cross-language agreement is checked by
+running the same fixtures in independent implementations.
 """
 
 from __future__ import annotations
 
 import json
+import math
+import re
 import sys
 from pathlib import Path
 from typing import Any
@@ -17,7 +18,10 @@ from jsonschema import Draft202012Validator
 
 ROOT = Path(__file__).resolve().parent
 VECTORS = ROOT / "router-json-schema-1-vectors.json"
-
+NUMERIC_VECTORS = ROOT / "router-json-schema-1-numeric-vectors.json"
+EXPONENT = re.compile(r"[eE]([+-]?\d+)$")
+MAX_EXPONENT_MAGNITUDE = 10_000
+SAFE_INTEGER = (1 << 53) - 1
 SUPPORTED = {
     "$defs", "$ref", "type", "title", "description", "enum", "const",
     "properties", "required", "additionalProperties", "minProperties",
@@ -93,10 +97,71 @@ def profile_schema_valid(schema: Any, root: Any | None = None, seen: set[int] | 
     return True
 
 
-def main() -> int:
-    cases = json.loads(VECTORS.read_text(encoding="utf-8"))
+def numeric_token_value(token: str) -> tuple[bool, float | None, str | None]:
+    """Apply the profile's lexical and binary64 admission rules to one number token."""
+    match = EXPONENT.search(token)
+    if match and abs(int(match.group(1))) > MAX_EXPONENT_MAGNITUDE:
+        return False, None, "exponent_limit"
+    try:
+        value = float(token)
+    except (OverflowError, ValueError):
+        return False, None, "non_finite"
+    if not math.isfinite(value):
+        return False, None, "non_finite"
+    mantissa = re.split(r"[eE]", token, maxsplit=1)[0]
+    if value == 0.0 and any(char in "123456789" for char in mantissa):
+        return False, None, "underflow_to_zero"
+    if value.is_integer() and abs(value) > SAFE_INTEGER:
+        return False, None, "unsafe_integer"
+    return True, value, None
+
+
+def check_numeric_vectors(vectors: list[dict[str, Any]]) -> tuple[list[str], int]:
     failures: list[str] = []
     checks = 0
+    for vector in vectors:
+        parsed = [numeric_token_value(token) for token in vector["tokens"]]
+        expected_accept = vector.get("accept", True)
+        checks += len(parsed)
+        if any(result[0] != expected_accept for result in parsed):
+            failures.append(f"{vector['id']}: numeric acceptance expected {expected_accept}, got {[r[0] for r in parsed]}")
+            continue
+        if "sameValue" in vector and all(result[0] for result in parsed):
+            same = all(result[1] == parsed[0][1] for result in parsed[1:])
+            checks += 1
+            if same != vector["sameValue"]:
+                failures.append(f"{vector['id']}: sameValue expected {vector['sameValue']}, got {same}")
+        if "canonical" in vector and parsed[0][0]:
+            canonical = "0" if parsed[0][1] == 0.0 else repr(parsed[0][1])
+            checks += 1
+            if canonical != vector["canonical"]:
+                failures.append(f"{vector['id']}: canonical expected {vector['canonical']!r}, got {canonical!r}")
+        if "exponentMagnitudeAccepted" in vector:
+            lexical = []
+            for token in vector["tokens"]:
+                match = EXPONENT.search(token)
+                lexical.append(not (match and abs(int(match.group(1))) > MAX_EXPONENT_MAGNITUDE))
+            checks += len(lexical)
+            if any(value != vector["exponentMagnitudeAccepted"] for value in lexical):
+                failures.append(f"{vector['id']}: exponent lexical acceptance expected {vector['exponentMagnitudeAccepted']}, got {lexical}")
+        if "reason" in vector and not expected_accept:
+            reasons = {result[2] for result in parsed if not result[0]}
+            if vector["reason"] == "non_finite_or_underflow_to_zero":
+                valid_reasons = {"non_finite", "underflow_to_zero"}
+                checks += 1
+                if not reasons or not reasons <= valid_reasons:
+                    failures.append(f"{vector['id']}: unexpected rejection reasons {sorted(str(r) for r in reasons)}")
+            else:
+                checks += 1
+                if len(reasons) != 1 or vector["reason"] not in reasons:
+                    failures.append(f"{vector['id']}: rejection reason expected {vector['reason']}, got {sorted(str(r) for r in reasons)}")
+    return failures, checks
+
+
+def main() -> int:
+    cases = json.loads(VECTORS.read_text(encoding="utf-8"))
+    numeric_cases = json.loads(NUMERIC_VECTORS.read_text(encoding="utf-8"))
+    failures, checks = check_numeric_vectors(numeric_cases["numericVectors"])
     for vector in cases["vectors"]:
         schema = vector["schema"]
         expected_schema_valid = vector.get("schemaValid", True)
@@ -117,14 +182,12 @@ def main() -> int:
             actual = validator.is_valid(case["value"])
             checks += 1
             if actual != case["valid"]:
-                failures.append(
-                    f"{vector['id']}: instance {case['value']!r}: expected {case['valid']}, got {actual}"
-                )
+                failures.append(f"{vector['id']}: instance {case['value']!r}: expected {case['valid']}, got {actual}")
     if failures:
         print("FAIL")
         print("\n".join(f"- {failure}" for failure in failures))
         return 1
-    print(f"PASS: {len(cases['vectors'])} schema vectors; {checks} schema/instance checks")
+    print(f"PASS: {len(numeric_cases['numericVectors'])} numeric vectors, {len(cases['vectors'])} schema vectors; {checks} checks")
     print("Validator: Python jsonschema Draft202012Validator (single implementation; not cross-language proof)")
     return 0
 
