@@ -181,7 +181,7 @@ pub enum ExecutionKnowledge {
     NotApplicable,
 }
 
-#[derive(Clone, Debug, Eq, PartialEq, Serialize, Deserialize)]
+#[derive(Clone, Debug, Eq, PartialEq, Serialize)]
 pub struct TerminalOutcome {
     pub outcome: OutcomeKind,
     pub cause: Option<CauseCategory>,
@@ -191,6 +191,39 @@ pub struct TerminalOutcome {
     pub retry_hint: bool,
     pub target_code_namespace: Option<String>,
     pub target_code: Option<String>,
+}
+
+impl<'de> Deserialize<'de> for TerminalOutcome {
+    fn deserialize<D>(deserializer: D) -> Result<Self, D::Error>
+    where
+        D: serde::Deserializer<'de>,
+    {
+        #[derive(Deserialize)]
+        struct Fields {
+            outcome: OutcomeKind,
+            cause: Option<CauseCategory>,
+            execution: ExecutionKnowledge,
+            safe_message: Option<String>,
+            diagnostic_id: Option<OpaqueId>,
+            retry_hint: bool,
+            target_code_namespace: Option<String>,
+            target_code: Option<String>,
+        }
+
+        let fields = Fields::deserialize(deserializer)?;
+        let value = Self {
+            outcome: fields.outcome,
+            cause: fields.cause,
+            execution: fields.execution,
+            safe_message: fields.safe_message,
+            diagnostic_id: fields.diagnostic_id,
+            retry_hint: fields.retry_hint,
+            target_code_namespace: fields.target_code_namespace,
+            target_code: fields.target_code,
+        };
+        value.validate().map_err(serde::de::Error::custom)?;
+        Ok(value)
+    }
 }
 
 impl TerminalOutcome {
@@ -334,6 +367,13 @@ mod tests {
             target_code: None,
         };
         assert!(outcome.validate().is_err());
+        let invalid_json = serde_json::json!({
+            "outcome": "succeeded",
+            "cause": "transport_lost",
+            "execution": "possibly_started",
+            "retry_hint": false
+        });
+        assert!(serde_json::from_value::<TerminalOutcome>(invalid_json).is_err());
 
         let outcome = TerminalOutcome {
             outcome: OutcomeKind::Failed,
