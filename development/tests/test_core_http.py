@@ -100,7 +100,10 @@ def test_router_completes_http_tool_call_cycle(tmp_path, monkeypatch):
         config["router"]["modules"] = ["calculator"]
         router = Router(config, core=OpenAICompatibleCore(config["core"]))
         events = list(router.run(Request("calculate", profile="medium", session_id="http-cycle")))
-        assert [event.event for event in events if event.event != "status"] == ["block", "finished"]
+        assert [event.event for event in events if event.event not in ("status", "tool")] == ["block", "finished"]
+        tool_event = next(event for event in events if event.event == "tool")
+        assert tool_event.data["input"] == {"expression": "6 * 7"}
+        assert tool_event.data["output"] == {"result": 42}
         assert next(event.block for event in events if event.event == "block").content == "42"
         finished = events[-1]
         assert finished.status == "completed"

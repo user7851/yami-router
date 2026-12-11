@@ -11,8 +11,25 @@ from pathlib import Path
 from typing import Any
 
 from ..configuration.loader import load_config
-from ..contracts.protocol import Request
+from ..contracts.protocol import Request, ToolSpec
 from ..routing.router import Router
+
+
+class CLIModule:
+    status = "available"
+
+    def commands(self) -> list[str]:
+        return ["answer"]
+
+    def tools(self) -> list[ToolSpec]:
+        return []
+
+    def execute(self, name: str, arguments: dict[str, Any]) -> dict[str, Any]:
+        return {"error": f"Unknown CLI command {name!r}"}
+
+    def handle_event(self, event: dict[str, Any]) -> None:
+        if event.get("event") == "command" and event.get("command") != "answer":
+            raise ValueError(f"Unknown CLI command {event.get('command')!r}")
 
 
 def _paint(text: str, code: str) -> str:
@@ -34,35 +51,29 @@ def _run_request(router: Router, request: Request, json_output: bool, interactiv
         status_line["active"] = False
 
     def show_status(event: Any) -> None:
-        phase = event.metadata.get("phase", event.status or "working")
-        if phase in ("thinking", "model_started"):
-            label = "Model started…"
-        elif phase == "answer_open":
-            label = "Writing answer block…"
-        elif phase == "tool_call":
-            tools = event.metadata.get("tools", [])
-            names = ", ".join(tool.get("name", "tool") for tool in tools)
-            label = f"Running {names or 'tool'}…"
-        else:
-            label = str(phase).replace("_", " ").capitalize() + "…"
+        message = event.message or event.status or "Working."
         with status_lock:
             if json_output:
-                print(json.dumps({"event": "status", "status": event.status, "metadata": event.metadata}, ensure_ascii=False), flush=True)
+                print(json.dumps({"event": event.event, "status": event.status, "message": event.message,
+                                  "data": event.data, "metadata": event.metadata}, ensure_ascii=False), flush=True)
             elif interactive and sys.stdout.isatty():
-                print(f"\r\033[2K{_paint(label, '2')}", end="", flush=True)
+                print(f"\r\033[2K{_paint(message, '2')}", end="", flush=True)
                 status_line["active"] = True
+            elif event.event == "tool":
+                details = json.dumps({"input": event.data.get("input"), "output": event.data.get("output")}, ensure_ascii=False)
+                print(f"[{event.status}: {message} {details}]", flush=True)
             else:
-                print(f"[{label}]", flush=True)
+                print(f"[{event.status}: {message}]", flush=True)
 
     for event in router.run(request):
-        if event.event == "status":
+        if event.event in ("status", "tool"):
             show_status(event)
             continue
         with status_lock:
             clear_status()
         if event.event == "block":
             block = event.block
-            if event.destination != "caller":
+            if event.destination not in ("caller", "cli.answer"):
                 continue
             if json_output:
                 print(json.dumps({"event": "block", "block": asdict(block)}, ensure_ascii=False), flush=True)
@@ -72,9 +83,14 @@ def _run_request(router: Router, request: Request, json_output: bool, interactiv
                 print(block.content, flush=True)
         else:
             final_status = event.status or "error"
+            warnings = event.metadata.get("warnings", [])
             if json_output:
-                print(json.dumps({"event": "finished", "status": final_status, "metadata": event.metadata}, ensure_ascii=False), flush=True)
-            elif not interactive or final_status != "completed":
+                print(json.dumps({"event": "finished", "status": final_status, "message": event.message,
+                                  "data": event.data, "metadata": event.metadata}, ensure_ascii=False), flush=True)
+            else:
+                for warning in warnings:
+                    print(f"Warning: {warning}", file=sys.stderr, flush=True)
+            if not json_output and (not interactive or final_status != "completed"):
                 detail = event.metadata.get("error") or event.metadata.get("reason")
                 suffix = f": {detail}" if detail else ""
                 print(f"[finished: {final_status}{suffix}]", flush=True)
@@ -138,7 +154,11 @@ def main(argv: list[str] | None = None) -> int:
         if interactive and not args.json and session_id is None:
             session_id = str(uuid.uuid4())
 
-        router = Router(config)
+        router_config = config.setdefault("router", {})
+        for route in router_config.get("routes", []):
+            if route.get("type") == "answer" and route.get("to") == "caller":
+                route["to"] = "cli.answer"
+        router = Router(config, modules={"cli": CLIModule()})
         if args.list_tools:
             try:
                 tools = router._available_tools()

@@ -31,6 +31,7 @@ def test_development_profile_keeps_shell_disabled_and_default_allowlist_restrict
 
     assert shell["enabled"] is False
     assert profile["modules"]["shell"]["enabled"] is False
+    assert profile["modules"]["filesystem"]["enabled"] is True
     assert not allowed.intersection({"python", "python3", "sh", "bash", "node"})
 
 
@@ -111,10 +112,14 @@ def test_router_loads_mcp_modules_from_catalog_with_profile_overrides(tmp_path, 
 
     router = Router(config, core=object())
 
-    assert set(router.modules) == {"files"}
+    assert set(router.modules) == {"files", "shell"}
     assert router.modules["files"].config["command"] == "dev"
     assert router.modules["files"].config["args"] == ["base"]
-    assert "shell" not in router.modules
+    assert router.modules["shell"].config["command"] == "shell"
+    assert router._module_catalog() == [
+        {"name": "files", "description": "files"},
+        {"name": "shell", "description": "shell"},
+    ]
     router.close()
 
 
@@ -155,7 +160,7 @@ def test_cli_selects_named_mcp_profile(tmp_path, monkeypatch, capsys):
     captured = {}
 
     class FakeRouter:
-        def __init__(self, config):
+        def __init__(self, config, modules=None):
             captured.update(config["router"])
             self.modules = {"coding": FakeMCPServer("coding", {})}
 
@@ -187,24 +192,34 @@ def test_cli_rejects_unknown_mcp_profile(tmp_path, monkeypatch, capsys):
     assert "MCP profile not found" in capsys.readouterr().err
 
 
-def test_catalog_disabled_module_cannot_be_enabled_by_profile_or_user_override(tmp_path, monkeypatch):
+def test_profile_can_enable_catalog_modules_and_local_overrides_are_last_layer(tmp_path, monkeypatch):
     catalog = tmp_path / "modules.json"
     catalog.write_text(json.dumps({
         "version": 1,
-        "modules": [{"name": "files", "kind": "mcp", "enabled": False,
-                     "config": {"command": "noop"}}],
-        "profiles": {"development": {"modules": {"files": {"enabled": True}}}},
+        "modules": [
+            {"name": "files", "kind": "mcp", "enabled": False,
+             "config": {"command": "base"}},
+            {"name": "calculator", "kind": "python", "enabled": False,
+             "implementation": "modular_agent.tools.calculator:CalculatorModule"},
+        ],
+        "profiles": {"development": {"modules": {
+            "files": {"enabled": True, "config": {"command": "profile"}},
+            "calculator": {"enabled": True, "visibility": "always"},
+        }}},
     }), encoding="utf-8")
     monkeypatch.setattr("modular_agent.routing.router.MCPServer", FakeMCPServer)
     config = json.loads(json.dumps(DEFAULT_CONFIG))
     config["router"].update({
         "mcp_catalog": str(catalog), "mcp_config": None, "mcp_profile": "development",
-        "mcp_overrides": {"files": {"enabled": True}}, "manifest_data": {},
+        "mcp_overrides": {"files": {"enabled": True, "config": {"command": "user"}}},
+        "manifest_data": {},
     })
 
     router = Router(config, core=object())
 
-    assert router.modules == {}
+    assert set(router.modules) == {"files", "calculator"}
+    assert router.modules["files"].config["command"] == "user"
+    assert "calculator.evaluate" in {tool.name for tool in router._available_tools()}
     router.close()
 
 

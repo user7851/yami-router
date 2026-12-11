@@ -1,7 +1,7 @@
 from __future__ import annotations
 
 from dataclasses import dataclass, field
-from typing import Any, Literal
+from typing import Any, Literal, Protocol, runtime_checkable
 
 
 @dataclass
@@ -39,11 +39,13 @@ class ModuleEvent:
 
 @dataclass
 class Event:
-    event: Literal["block", "status", "finished"]
+    event: Literal["block", "status", "tool", "finished"]
     block: Block | None = None
     status: str | None = None
     metadata: dict[str, Any] = field(default_factory=dict)
     destination: str = "caller"
+    message: str | None = None
+    data: dict[str, Any] = field(default_factory=dict)
 
 
 @dataclass
@@ -51,6 +53,15 @@ class ToolSpec:
     name: str
     description: str
     parameters: dict[str, Any]
+
+
+@runtime_checkable
+class Module(Protocol):
+    name: str
+
+    def tools(self) -> list[ToolSpec]: ...
+
+    def execute(self, name: str, arguments: dict[str, Any]) -> dict[str, Any]: ...
 
 
 @dataclass

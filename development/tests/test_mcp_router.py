@@ -59,7 +59,10 @@ def test_router_loads_enabled_stdio_server_from_single_config_and_dispatches(tmp
         metadata={}, max_steps=3, request_id="request-1",
     )))
 
-    assert [event.event for event in events if event.event != "status"] == ["block", "finished"]
+    assert [event.event for event in events if event.event not in ("status", "tool")] == ["block", "finished"]
+    tool_event = next(event for event in events if event.event == "tool")
+    assert tool_event.data["input"] == {"text": "hello"}
+    assert tool_event.data["output"] == {"text": "hello"}
     assert next(event.block for event in events if event.event == "block").content == "done"
     assert set(router.modules) == {"echo"}
     assert router.modules["echo"].calls == [("echo.echo", {"text": "hello"})]
@@ -79,7 +82,7 @@ def test_broken_mcp_configuration_does_not_break_router(tmp_path, caplog):
     assert "Could not read MCP configuration" in caplog.text
 
 
-def test_manifest_allowlists_mcp_servers(tmp_path, monkeypatch, caplog):
+def test_legacy_mcp_config_is_limited_by_current_catalog_allowlist(tmp_path, monkeypatch, caplog):
     mcp_config = tmp_path / "mcp.json"
     mcp_config.write_text(json.dumps({"servers": [
         {"name": "echo", "status": "enabled", "transport": "stdio", "command": "noop"},

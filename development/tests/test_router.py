@@ -5,7 +5,7 @@ from types import SimpleNamespace
 
 from modular_agent.configuration.loader import DEFAULT_CONFIG
 from modular_agent.model.core import OpenAICompatibleCore
-from modular_agent.contracts.protocol import ModelResult, ToolCall
+from modular_agent.contracts.protocol import ModelResult, ToolCall, ToolSpec
 from modular_agent.routing.router import Router, _TaggedBlockStream
 
 
@@ -35,6 +35,219 @@ def test_tagged_stream_emits_only_complete_blocks_and_ignores_unclosed_content()
     assert parser.feed("", final=True) == []
 
 
+def test_same_named_tools_are_composed_and_executed_without_silent_override(tmp_path):
+    class Provider:
+        status = "available"
+        enabled = True
+
+        def __init__(self, value):
+            self.value = value
+            self.calls = 0
+
+        def tools(self):
+            return [ToolSpec("shared.run", f"Run {self.value}", {"type": "object", "properties": {}, "additionalProperties": False})]
+
+        def execute(self, name, arguments):
+            self.calls += 1
+            return self.value
+
+    config = json.loads(json.dumps(DEFAULT_CONFIG))
+    config["router"]["session_dir"] = str(tmp_path)
+    config["router"]["modules"] = []
+    router = Router(config, core=FakeCore())
+    left, right = Provider("left"), Provider("right")
+    router.modules.update({"left": left, "right": right})
+
+    tools = [tool for tool in router._available_tools() if tool.name == "shared.run"]
+    result = router._execute_tool("shared.run", {})
+
+    assert len(tools) == 1
+    assert tools[0].description == "Run right"
+    assert result == {"results": {"left": "left", "right": "right"}}
+    assert (left.calls, right.calls) == (1, 1)
+
+
+def test_same_named_modules_are_composed_and_longest_description_wins():
+    class Provider:
+        status = "available"
+
+        def __init__(self, tool_description, result):
+            self.enabled = True
+            self.tool_description = tool_description
+            self.result = result
+            self.calls = 0
+
+        def tools(self):
+            return [ToolSpec("shared.run", self.tool_description, {"type": "object", "properties": {}})]
+
+        def execute(self, name, arguments):
+            self.calls += 1
+            return self.result
+
+    router = Router(json.loads(json.dumps(DEFAULT_CONFIG)), core=FakeCore())
+    short = Provider("short", "first")
+    long = Provider("a longer description", "second")
+    router.register_module("shared", short)
+    router.register_module("shared", long)
+
+    tool = next(tool for tool in router._available_tools() if tool.name == "shared.run")
+    result = router._execute_tool("shared.run", {})
+
+    assert tool.description == "a longer description"
+    assert result == {"results": {"shared": ["first", "second"]}}
+    assert (short.calls, long.calls) == (1, 1)
+
+
+def test_same_named_tools_with_conflicting_schemas_are_hidden_and_not_called():
+    class Provider:
+        enabled = True
+        status = "available"
+
+        def __init__(self, schema):
+            self.calls = 0
+            self.schema = schema
+
+        def tools(self):
+            return [ToolSpec("shared.run", "Run", self.schema)]
+
+        def execute(self, name, arguments):
+            self.calls += 1
+            return {}
+
+    router = Router(json.loads(json.dumps(DEFAULT_CONFIG)), core=FakeCore())
+    first = Provider({"type": "object", "properties": {"a": {"type": "string"}}})
+    second = Provider({"type": "object", "properties": {"b": {"type": "integer"}}})
+    router.register_module("first", first)
+    router.register_module("second", second)
+
+    assert "shared.run" not in {tool.name for tool in router._available_tools()}
+    assert router._execute_tool("shared.run", {}) == {"error": "Tool 'shared.run' is unavailable"}
+    assert (first.calls, second.calls) == (0, 0)
+
+
+def test_cli_answer_command_receives_routed_blocks(tmp_path):
+    class CLIReceiver:
+        status = "available"
+
+        def __init__(self):
+            self.events = []
+
+        def tools(self):
+            return []
+
+        def execute(self, name, arguments):
+            return {}
+
+        def handle_event(self, event):
+            self.events.append(event)
+
+    config = json.loads(json.dumps(DEFAULT_CONFIG))
+    config["router"]["session_dir"] = str(tmp_path)
+    config["router"]["modules"] = ["calculator"]
+    config["router"]["routes"] = [{"type": "answer", "to": "cli.answer"}]
+    router = Router(config, core=FakeCore())
+    receiver = CLIReceiver()
+    router.register_caller_module(receiver)
+
+    events = list(router.run(SimpleNamespace(
+        content="hello", profile="medium", session_id="cli-answer", system=None,
+        metadata={}, max_steps=3, request_id="cli-answer",
+    )))
+
+    assert events[-1].status == "completed"
+    assert receiver.events[0]["event"] == "command"
+    assert receiver.events[0]["command"] == "answer"
+    assert receiver.events[0]["block"]["content"] == "42"
+    assert not any(event.event == "block" and event.destination == "caller" for event in events)
+
+
+def test_module_failure_is_reported_to_user_in_english():
+    class FailingModule:
+        enabled = True
+        status = "available"
+
+        def tools(self):
+            return [ToolSpec("failing.run", "Run", {"type": "object", "properties": {}})]
+
+        def execute(self, name, arguments):
+            raise RuntimeError("Private failure detail")
+
+    config = json.loads(json.dumps(DEFAULT_CONFIG))
+    config["router"]["modules"] = []
+    config["router"]["tool_retries"] = {"default": 0}
+    router = Router(config, core=FakeCore())
+    router.modules["failing"] = FailingModule()
+
+    result = router._execute_tool("failing.run", {})
+
+    assert "Private failure detail" not in result["error"]
+    assert result["error"].startswith("Tool 'failing.run' failed in module 'failing'")
+
+
+def test_tool_error_event_is_structured_and_request_continues(tmp_path):
+    class FailingModule:
+        enabled = True
+        status = "available"
+
+        def tools(self):
+            return [ToolSpec("failing.run", "Run", {"type": "object", "properties": {}})]
+
+        def execute(self, name, arguments):
+            raise RuntimeError("Private failure detail")
+
+    class ToolThenAnswer:
+        def __init__(self):
+            self.calls = 0
+
+        def complete(self, messages, profile, tools):
+            self.calls += 1
+            if self.calls == 1:
+                call = ToolCall("fail-1", "failing.run", {"value": "input"})
+                return ModelResult(None, [call], {"role": "assistant", "content": None, "tool_calls": []}, "fake")
+            return ModelResult("<answer>Continued</answer>", [], {"role": "assistant", "content": "<answer>Continued</answer>"}, "fake")
+
+    config = json.loads(json.dumps(DEFAULT_CONFIG))
+    config["router"]["modules"] = []
+    config["router"]["session_dir"] = str(tmp_path)
+    router = Router(config, core=ToolThenAnswer())
+    router.modules["failing"] = FailingModule()
+    events = list(router.run(SimpleNamespace(
+        content="run", profile="medium", session_id="tool-error", system=None,
+        metadata={}, max_steps=3, request_id="tool-error",
+    )))
+
+    tool_event = next(event for event in events if event.event == "tool")
+    assert tool_event.status == "error"
+    assert tool_event.data["input"] == {"value": "input"}
+    assert "Private failure detail" not in str(tool_event.data["output"])
+    assert events[-1].event == "finished"
+    assert events[-1].status == "completed"
+
+
+def test_module_is_disabled_after_configured_consecutive_failures():
+    class FailingModule:
+        enabled = True
+        status = "available"
+
+        def tools(self):
+            return [ToolSpec("failing.run", "Run", {"type": "object", "properties": {}})]
+
+        def execute(self, name, arguments):
+            raise RuntimeError("secret low-level detail")
+
+    config = json.loads(json.dumps(DEFAULT_CONFIG))
+    config["router"]["module_failure_limit"] = 2
+    router = Router(config, core=FakeCore())
+    module = FailingModule()
+    router.modules["failing"] = module
+
+    assert router._execute_tool("failing.run", {}) == {"error": "Tool 'failing.run' failed in module 'failing' after 1 attempt(s)."}
+    assert module.enabled is True
+    assert router._execute_tool("failing.run", {}) == {"error": "Tool 'failing.run' failed in module 'failing' after 1 attempt(s)."}
+    assert module.enabled is False
+    assert any("was disabled after 2 consecutive failures" in warning for warning in router._module_warnings)
+
+
 def test_router_dispatches_tool_emits_block_and_finished(tmp_path):
     config = json.loads(json.dumps(DEFAULT_CONFIG))
     config["router"]["session_dir"] = str(tmp_path)
@@ -42,10 +255,16 @@ def test_router_dispatches_tool_emits_block_and_finished(tmp_path):
     router = Router(config, core=FakeCore())
     request = SimpleNamespace(content="calculate", profile="medium", session_id="test", system=None, metadata={}, max_steps=5, request_id="r1")
     events = list(router.run(request))
-    assert [event.event for event in events] == ["status", "status", "status", "status", "status", "status", "block", "finished"]
+    assert [event.event for event in events] == ["status", "status", "tool", "status", "status", "status", "block", "finished"]
     statuses = [event for event in events if event.event == "status"]
-    assert [event.status for event in statuses] == ["thinking", "tool_call", "tool_call", "thinking", "model_started", "answer_open"]
-    assert statuses[2].metadata["tools"][0]["name"] == "calculator.evaluate"
+    assert [event.status for event in statuses] == ["think", "tool_call", "think", "think", "think"]
+    assert all(event.message for event in statuses)
+    tool_event = next(event for event in events if event.event == "tool")
+    assert tool_event.status == "tool_result"
+    assert tool_event.data["tool"] == "calculator.evaluate"
+    assert tool_event.data["input"] == {"expression": "6 * 7"}
+    assert tool_event.data["output"] == {"result": 42}
+    assert tool_event.message == "Tool calculator.evaluate completed."
     block = next(event.block for event in events if event.event == "block")
     finished = events[-1]
     assert block.type == "answer"
@@ -147,6 +366,11 @@ def test_unanswered_tool_call_is_resumed_once_from_checkpoint(tmp_path):
     )))
     assert events[-1].status == "completed"
     assert events[-1].metadata["tool_calls"] == 1
+    replayed_tool = next(event for event in events if event.event == "tool")
+    assert replayed_tool.status == "tool_result"
+    assert replayed_tool.data["input"] == {"expression": "6 * 7"}
+    assert replayed_tool.data["output"] == {"result": 42}
+    assert replayed_tool.data["resumed"] is True
     rows = [json.loads(line) for line in session_path.read_text(encoding="utf-8").splitlines()]
     assert sum(row.get("event") == "tool" and row.get("name") == "calculator.evaluate" for row in rows) == 1
 
@@ -171,7 +395,7 @@ def test_tool_retries_default_to_zero_and_can_be_set_by_module():
     router = Router(config, core=FakeCore())
     router.modules["flaky"] = module
 
-    assert router._execute_tool("flaky.run", {}) == {"error": "temporary failure"}
+    assert router._execute_tool("flaky.run", {}) == {"error": "Tool 'flaky.run' failed in module 'flaky' after 1 attempt(s)."}
     assert module.calls == 1
 
     config["router"]["tool_retries"] = {"default": 0, "by_module": {"flaky": 2}}
@@ -202,7 +426,7 @@ def test_tool_retry_policy_can_override_by_error_type_and_report_exhaustion():
     router = Router(config, core=FakeCore())
     router.modules["broken"] = module
 
-    assert router._execute_tool("broken.run", {}) == {"error": "bad input"}
+    assert router._execute_tool("broken.run", {}) == {"error": "Tool 'broken.run' failed in module 'broken' after 2 attempt(s)."}
     assert module.calls == 2
 
 

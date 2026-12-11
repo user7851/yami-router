@@ -204,7 +204,7 @@ def test_cli_interactive_chat_keeps_running_until_exit(monkeypatch, capsys):
     captured = []
 
     class FakeRouter:
-        def __init__(self, config):
+        def __init__(self, config, modules=None):
             pass
 
         def run(self, request):
@@ -249,7 +249,7 @@ def test_cli_returns_cleanly_on_interactive_eof(monkeypatch):
 
 def test_cli_interactive_help_does_not_call_model(monkeypatch, capsys):
     class FakeRouter:
-        def __init__(self, config):
+        def __init__(self, config, modules=None):
             pass
 
         def run(self, request):
@@ -288,7 +288,7 @@ def test_cli_noninteractive_stdin_reads_json(monkeypatch, capsys):
     captured = {}
 
     class FakeRouter:
-        def __init__(self, config):
+        def __init__(self, config, modules=None):
             pass
 
         def run(self, request):
@@ -310,26 +310,81 @@ def test_cli_noninteractive_stdin_reads_json(monkeypatch, capsys):
 
 def test_cli_prints_block_then_finished_json(monkeypatch, capsys):
     class FakeRouter:
-        def __init__(self, config):
+        def __init__(self, config, modules=None):
             pass
         def run(self, request):
-            yield Event("status", status="thinking", metadata={"phase": "thinking"})
+            yield Event("status", status="think", message="Waiting for the model response.",
+                        data={"phase": "model", "step": 1})
+            yield Event("tool", status="tool_result", message="Tool demo.run completed.",
+                        data={"tool": "demo.run", "input": {"x": 1}, "output": {"y": 2}})
             yield Event("block", block=Block("answer", "hello", {}))
-            yield Event("finished", status="completed", metadata={"run_id": "r"})
+            yield Event("finished", status="completed", message="Request completed.",
+                        data={"steps": 1}, metadata={"run_id": "r"})
 
     monkeypatch.setattr(cli, "load_config", lambda path: {})
     monkeypatch.setattr(cli, "Router", FakeRouter)
     assert cli.main(["hello", "--json"]) == 0
     rows = [json.loads(line) for line in capsys.readouterr().out.splitlines()]
-    assert [row["event"] for row in rows] == ["status", "block", "finished"]
+    assert [row["event"] for row in rows] == ["status", "tool", "block", "finished"]
+    assert rows[0]["status"] == "think"
+    assert rows[0]["message"] == "Waiting for the model response."
+    assert rows[1]["status"] == "tool_result"
+    assert rows[1]["data"]["input"] == {"x": 1}
+    assert rows[1]["data"]["output"] == {"y": 2}
     assert rows[-1]["status"] == "completed"
+    assert rows[-1]["message"] == "Request completed."
+
+
+def test_cli_prints_module_warnings_to_stderr(monkeypatch, capsys):
+    class FakeRouter:
+        def __init__(self, config, modules=None):
+            pass
+
+        def run(self, request):
+            yield Event("finished", status="completed", metadata={"warnings": ["Module 'broken' failed with RuntimeError."]})
+
+        def close(self):
+            pass
+
+    monkeypatch.setattr(cli, "load_config", lambda path: {})
+    monkeypatch.setattr(cli, "Router", FakeRouter)
+
+    assert cli.main(["hello"]) == 0
+    assert capsys.readouterr().err.strip() == "Warning: Module 'broken' failed with RuntimeError."
+
+
+def test_cli_passes_interface_module_to_router(monkeypatch):
+    captured = {}
+
+    class FakeRouter:
+        def __init__(self, config, modules=None):
+            captured["route"] = config["router"]["routes"][0]["to"]
+            captured["module"] = modules["cli"]
+
+        def register_caller_module(self, module):
+            captured["module"] = module
+
+        def run(self, request):
+            yield Event("finished", status="completed", metadata={})
+
+        def close(self):
+            pass
+
+    monkeypatch.setattr(cli, "load_config", lambda path: {"router": {"routes": [{"type": "answer", "to": "caller"}]}})
+    monkeypatch.setattr(cli, "Router", FakeRouter)
+
+    assert cli.main(["hello"]) == 0
+    assert isinstance(captured["module"], cli.CLIModule)
+    assert captured["module"].commands() == ["answer"]
+    assert captured["route"] == "cli.answer"
+    assert captured["module"].tools() == []
 
 
 def test_cli_safe_mode_flag_configures_router(monkeypatch):
     captured = {}
 
     class FakeRouter:
-        def __init__(self, config):
+        def __init__(self, config, modules=None):
             captured["safe_mode"] = config["router"]["safe_mode"]
 
         def run(self, request):
@@ -351,7 +406,7 @@ def test_cli_uses_configured_session_default(monkeypatch, tmp_path):
     captured = {}
 
     class FakeRouter:
-        def __init__(self, config):
+        def __init__(self, config, modules=None):
             pass
 
         def run(self, request):
@@ -370,7 +425,7 @@ def test_cli_new_session_ignores_configured_session(monkeypatch):
     captured = {}
 
     class FakeRouter:
-        def __init__(self, config):
+        def __init__(self, config, modules=None):
             pass
 
         def run(self, request):
