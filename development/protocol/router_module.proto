@@ -1,0 +1,296 @@
+syntax = "proto3";
+
+package router.module.v1;
+
+option go_package = "example.invalid/router/protocol/modulev1";
+
+// Transport-independent meaning is normative in development/router-platform-specification.md.
+service ModuleLink {
+  // One multiplexed bidirectional control connection per module generation.
+  rpc Connect(stream ClientFrame) returns (stream ServerFrame);
+  rpc Transfer(stream TransferFrame) returns (stream TransferFrame);
+  rpc Health(HealthRequest) returns (HealthResponse);
+}
+
+message Id {
+  string value = 1; // opaque, process-epoch-scoped identifier
+}
+message Digest { string algorithm = 1; bytes value = 2; }
+message VersionRange { uint32 major = 1; uint32 min_minor = 2; uint32 max_minor = 3; }
+message ProtocolVersion { uint32 major = 1; uint32 minor = 2; }
+message ExtensionProfile { string id = 1; uint32 major = 2; uint32 minor = 3; bool required = 4; }
+message CausalContext {
+  Id runtime_id = 1;
+  Id parent_invocation_id = 2;
+  Id parent_task_id = 3;
+  string traceparent = 4;
+  int64 deadline_unix_ms = 5; // advisory absolute deadline; receiver also uses bounded remaining budget
+  uint32 remaining_budget_ms = 6;
+}
+message JsonPayload {
+  bytes utf8_json = 1;
+  string schema_id = 2;
+  string schema_profile = 3;
+  Digest schema_digest = 4;
+}
+message SchemaDocument {
+  bytes utf8_json = 1;
+  string schema_id = 2;
+  string schema_profile = 3;
+  Digest canonical_schema_digest = 4;
+}
+message Capability {
+  string capability_id = 1;
+  string semantic_version = 2;
+}
+message OperationDescriptor {
+  string operation_id = 1;
+  string semantic_version = 2;
+  SchemaDocument input_schema = 3;
+  SchemaDocument output_schema = 4;
+  repeated string output_modes = 5; // unary, events, items
+  bool idempotent = 6;
+  bool supports_cancel = 7;
+  uint32 max_concurrency = 8;
+  repeated MediaCapability media = 9;
+}
+message MediaCapability {
+  string media_kind = 1;
+  repeated string media_types = 2;
+  repeated string encodings = 3;
+  uint64 max_inline_bytes = 4;
+  bool supports_transfer = 5;
+  string extension_profile = 6;
+}
+message CapabilityDescriptor {
+  string module_id = 1;
+  string implementation_name = 2;
+  string implementation_version = 3;
+  repeated Capability capabilities = 4;
+  repeated OperationDescriptor operations = 5;
+  repeated ExtensionProfile extensions = 6;
+  uint32 max_concurrency = 7;
+}
+message Handshake {
+  VersionRange supported_protocol = 1;
+  string configured_module_id = 2;
+  Id router_instance_id = 3;
+  Id connection_nonce = 4;
+  repeated ExtensionProfile extensions = 5;
+}
+message HandshakeAck {
+  ProtocolVersion selected_protocol = 1;
+  CapabilityDescriptor descriptor = 2;
+  Id generation_id = 3;
+  repeated ExtensionProfile selected_extensions = 4;
+}
+message Ready { Id generation_id = 1; }
+message Heartbeat { uint64 sequence = 1; int64 sent_unix_ms = 2; }
+message Invocation {
+  Id invocation_id = 1;
+  CausalContext causal = 2;
+  string capability_id = 3;
+  string operation_id = 4;
+  string operation_version = 5;
+  JsonPayload input = 6;
+  string idempotency_key = 7;
+  string output_mode = 8;
+}
+message Accepted { Id invocation_id = 1; }
+message Started { Id invocation_id = 1; }
+message OperationEvent {
+  Id invocation_id = 1;
+  uint64 sequence = 2;
+  string event_kind = 3;
+  JsonPayload payload = 4;
+  repeated DataPart data = 5;
+}
+enum OutcomeKind {
+  OUTCOME_UNSPECIFIED = 0;
+  SUCCEEDED = 1;
+  FAILED = 2;
+  CANCELLED = 3;
+  UNKNOWN = 4;
+}
+enum CauseCategory {
+  CAUSE_UNSPECIFIED = 0;
+  INVALID_INPUT = 1;
+  UNSUPPORTED = 2;
+  PERMISSION_DENIED = 3;
+  ROUTE_NOT_FOUND = 4;
+  AMBIGUOUS_ROUTE = 5;
+  CONFIGURATION_ERROR = 6;
+  UNAVAILABLE = 7;
+  RESOURCE_EXHAUSTED = 8;
+  DEADLINE = 9;
+  MODULE_ERROR = 10;
+  PROVIDER_ERROR = 11;
+  PROTOCOL_ERROR = 12;
+  TRANSPORT_LOST = 13;
+  ROUTER_SHUTDOWN = 14;
+  ROUTER_FAILURE = 15;
+  INTERNAL_ERROR = 16;
+  RESULT_EXPIRED = 17;
+  EVENT_GAP = 18;
+}
+enum ExecutionKnowledge {
+  EXECUTION_KNOWLEDGE_UNSPECIFIED = 0;
+  NOT_STARTED = 1;
+  POSSIBLY_STARTED = 2;
+  COMPLETED = 3;
+  NOT_APPLICABLE = 4;
+}
+message TerminalOutcome {
+  OutcomeKind outcome = 1;
+  CauseCategory cause = 2;
+  ExecutionKnowledge execution = 3;
+  JsonPayload result = 4;
+  string safe_message = 5;
+  string diagnostic_id = 6;
+  bool retry_hint = 7;
+  string target_code_namespace = 8;
+  string target_code = 9;
+}
+message Cancel {
+  Id invocation_id = 1;
+  string reason = 2;
+}
+message Terminal { Id invocation_id = 1; TerminalOutcome outcome = 2; }
+message ProtocolError { CauseCategory cause = 1; string safe_message = 2; string diagnostic_id = 3; bool fatal_connection = 4; }
+message Shutdown { string reason = 1; uint32 grace_ms = 2; }
+message ShutdownAck { bool drained = 1; }
+message SourceEvent {
+  Id event_id = 1;
+  string operation_id = 2;
+  uint64 source_sequence = 3;
+  int64 event_time_unix_ms = 4;
+  CausalContext causal = 5;
+  JsonPayload payload = 6;
+  Digest payload_digest = 7;
+  string delivery_profile = 8;
+}
+message EventAck {
+  Id event_id = 1;
+  bool accepted = 2;
+  CauseCategory rejection_cause = 3;
+  uint32 retry_after_ms = 4;
+  string ack_point = 5;
+}
+message RouteRequest {
+  Id request_id = 1;
+  CausalContext causal = 2;
+  string route_id = 3;
+  JsonPayload payload = 4;
+  string idempotency_key = 5;
+}
+message RouteResponse { Id request_id = 1; TerminalOutcome outcome = 2; }
+enum JoinPolicy {
+  JOIN_UNSPECIFIED = 0;
+  JOIN_ALL = 1;
+  JOIN_ANY_SUCCESS = 2;
+}
+message BranchCall {
+  Id branch_id = 1;
+  string route_id = 2;
+  JsonPayload payload = 3;
+  uint32 branch_deadline_ms = 4;
+}
+message BranchGroupRequest {
+  Id group_id = 1;
+  CausalContext causal = 2;
+  JoinPolicy join = 3;
+  repeated BranchCall branches = 4;
+  uint32 max_parallelism = 5;
+}
+message BranchOutcome { Id branch_id = 1; TerminalOutcome outcome = 2; }
+message BranchGroupResult {
+  Id group_id = 1;
+  repeated BranchOutcome outcomes = 2;
+  bool join_satisfied = 3;
+  bool partial = 4;
+}
+message CreateRuntime {
+  Id request_id = 1;
+  CausalContext parent = 2;
+  JsonPayload input = 3;
+  string allowed_profile_id = 4;
+  string model_selection = 5;
+  uint32 max_runtime_ms = 6;
+  uint32 max_parallelism = 7;
+  string idempotency_key = 8;
+}
+message RuntimeAccepted { Id request_id = 1; Id runtime_id = 2; Id task_id = 3; }
+message RuntimeQuery { Id task_id = 1; }
+message RuntimeCancel { Id task_id = 1; string reason = 2; }
+message RuntimeNotice { Id task_id = 1; Id runtime_id = 2; uint64 sequence = 3; string state = 4; JsonPayload event = 5; TerminalOutcome terminal = 6; }
+message DataPart {
+  string media_kind = 1;
+  string media_type = 2;
+  string encoding = 3;
+  uint64 length = 4;
+  Digest digest = 5;
+  bytes inline_data = 6;
+  Id transfer_id = 7;
+  int64 expires_unix_ms = 8;
+}
+// Connect's gRPC client is the router: ClientFrame is router -> module.
+message ClientFrame {
+  ProtocolVersion protocol = 1;
+  Id connection_generation = 2;
+  Id message_id = 3;
+  reserved 19;
+  oneof body {
+    Handshake handshake = 10;
+    Invocation invocation = 11;
+    Cancel cancel = 12;
+    Shutdown shutdown = 13;
+    EventAck event_ack = 14;
+    RouteResponse route_response = 15;
+    RuntimeAccepted runtime_accepted = 16;
+    RuntimeNotice runtime_notice = 17;
+    BranchGroupResult branch_group_result = 18;
+  }
+}
+// ServerFrame is module -> router.
+message ServerFrame {
+  ProtocolVersion protocol = 1;
+  Id connection_generation = 2;
+  Id message_id = 3;
+  reserved 25 to 29;
+  oneof body {
+    HandshakeAck handshake_ack = 10;
+    Ready ready = 11;
+    Heartbeat heartbeat = 12;
+    Accepted accepted = 13;
+    Started started = 14;
+    OperationEvent operation_event = 15;
+    Terminal terminal = 16;
+    ProtocolError protocol_error = 17;
+    ShutdownAck shutdown_ack = 18;
+    SourceEvent source_event = 19;
+    RouteRequest route_request = 20;
+    RuntimeQuery runtime_query = 21;
+    RuntimeCancel runtime_cancel = 22;
+    CreateRuntime create_runtime = 23;
+    BranchGroupRequest branch_group_request = 24;
+  }
+}
+message TransferFrame {
+  Id transfer_id = 1;
+  Id runtime_id = 2;
+  Id related_invocation_id = 3;
+  uint64 sequence = 4;
+  oneof body {
+    TransferOpen open = 10;
+    bytes chunk = 11;
+    TransferFinish finish = 12;
+    TransferAbort abort = 13;
+    TransferReceipt receipt = 14;
+  }
+}
+message TransferOpen { string direction = 1; uint64 declared_length = 2; Digest declared_digest = 3; string media_type = 4; uint32 chunk_limit = 5; }
+message TransferFinish { uint64 actual_length = 1; Digest actual_digest = 2; }
+message TransferAbort { CauseCategory cause = 1; string safe_message = 2; }
+message TransferReceipt { bool complete = 1; CauseCategory failure = 2; int64 expires_unix_ms = 3; }
+message HealthRequest {}
+message HealthResponse { bool ready = 1; string state = 2; Id generation_id = 3; }

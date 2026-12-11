@@ -4,6 +4,7 @@ __pycache__/
 .pytest_cache/
 agent.config.json
 project/agent.config.json
+archive/legacy-python-agent/project/agent.config.json
 data/sessions/
 project/data/sessions/
 .opencode/

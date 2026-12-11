@@ -1,0 +1,253 @@
+# Спецификация платформы Router/Core
+
+**Статус:** нормативная целевая спецификация для новой реализации. Разработчик реализации должен считать этот документ источником истины при конфликте с ранними proposal-документами. В нём зафиксирован базовый контракт и архитектурные seams; функции, явно помеченные как Profile 2+, не являются требованием первой поставки. Старый Python MVP не является источником совместимости.
+
+**Архитектурный принцип:** роутер даёт инструменты, модули — логику. Внешние модули, включая координаторы сценариев, задают предметный порядок и условия. Router предоставляет универсальные execution primitives, но не исполняет продуктовые workflow DSL и не содержит предметных ветвей.
+
+**Объём:** Rust router и model core; внешние процессы на разных языках; Linux local modules; заранее настроенные remote modules с исходящим подключением router, TLS и token; model adapters — внутренние сменные реализации Rust. UI, пользовательские сессии, domain workflows и module business state не входят в router.
+
+## 1. Термины и источники истины
+
+- **Router process:** один Rust-процесс, владеющий конфигурацией, module connections/generations, runtime manager и execution state.
+- **Module:** внешний процесс или заранее настроенный удалённый endpoint, реализующий общий протокол.
+- **Module ID:** стабильная конфигурационная identity. **Generation ID:** конкретное принятое handshake-поколение. Все dispatch закрепляются за одной generation.
+- **Runtime:** изолированное исполнение с собственными identity, effective config, deadline/budget и lifecycle. Router не трактует его как продуктовую сессию/субагента.
+- **Invocation:** один вызов одной operation одной module generation.
+- **Task:** долгоживущая логическая работа, имеющая handle и lifecycle отдельно от transport connection и отдельной invocation.
+- **Event:** отдельное сообщение источника с собственной identity/sequence и delivery profile.
+- **Transfer:** передача байтов/медиа вне обычного control payload, связанная с invocation/task/event.
+- **Route:** конфигурационная авторизация и сопоставление typed source operation с явной destination. Route не содержит исполняемую предметную логику.
+- **Model core:** внутренняя Rust-подсистема, вызывающая выбранный `ModelAdapter`; adapter не является module process.
+
+Каждая identity несёт namespace/process epoch, достаточный для исключения повторного использования после restart. ID opaque для потребителя; UUIDv7 или криптографически случайный 128-bit ID допустимы как реализационные кодировки. Causal references связывают runtime, invocation/request, task, event и transfer, но не подменяют их отдельные lifecycle.
+
+## 2. Слои и ответственность
+
+1. **Module contract:** handshake, descriptors, schemas, invocation, events, terminal outcome, cancellation, task/event/data operations и version negotiation.
+2. **Bindings:** одна семантика поверх gRPC/HTTP2; local Linux использует Unix Domain Socket (UDS), remote — TLS/TCP к configured endpoint. Router инициирует оба подключения. Локальный child запускается роутером.
+3. **Execution primitives:** identity/correlation, routing/authz, admission, deadlines, cancellation, bounded concurrency, task lifecycle, branch invocation/result collection, resource accounting и observability.
+4. **Model core:** neutral model request/events/action handoff, model loop и interchangeable internal adapters.
+5. **Configuration:** validated immutable generations, module definitions, routes, model settings, resource/delivery policy и credential references.
+6. **SDK/conformance:** protobuf generated bindings plus language-neutral semantic fixtures. SDK удобен, но не источник истины.
+
+Модуль решает: какие операции вызвать, в каком порядке, какие ветви выбрать, как интерпретировать частичный результат и когда повторять логический шаг. Router решает: допустим ли запрос, как вызвать целевую operation, как ограничить/коррелировать исполнение и как сообщить outcome. Ни одно module-originated request/event не запускает модель или новый runtime неявно.
+
+## 3. Базовый протокольный профиль
+
+### 3.1 Выбор
+
+- **Control/wire:** Protocol Buffers v3 service поверх gRPC/HTTP2.
+- **Local binding:** Unix Domain Socket в Linux; socket path создаётся в приватном runtime directory с правами только для router service account. Router запускает child и ожидает socket readiness с deadline. stdout/stderr не являются protocol channel.
+- **Remote binding:** router как client к заранее сконфигурированному DNS/IP endpoint по TLS 1.2+ (предпочтительно TLS 1.3, если поддерживается); обязательны hostname/certificate verification и operator token в authenticated metadata только после успешного TLS handshake. Inbound registration/discovery не поддерживается.
+- **Payload schema:** JSON Schema Draft 2020-12 subset, profile ID `router-json-schema-1`; schemas доставляются в descriptor, ограничены размером и глубиной, `$ref` только локальные внутри descriptor; никакого network/file fetch, coercion или implicit defaults. Неподдерживаемые keywords запрещены при handshake. Схема должна явно задавать unknown/additional fields policy.
+- **Media:** bounded inline content только для малых данных; большие объекты — через transfer RPC с потоком bounded chunks, sequence, length/digest, explicit finish/abort. Live media — отдельный negotiated profile, не обязательная часть базового unary profile.
+
+Protobuf описывает стабильный control envelope и generic JSON payload bytes + schema identity/digest; domain-specific operations не требуют изменения Rust/protobuf. Codegen не обязателен для автора operation, но generated SDK рекомендуемый. До первой production поставки необходимо провести короткую feasibility-проверку UDS/TLS в выбранных SDK; при провале — не менять семантику, а вынести binding alternative в отдельную версию спецификации и зафиксировать причину.
+
+### 3.2 Service surface (семантический набор RPC)
+
+Binding предоставляет эквивалентные операции:
+
+- `Connect` — двунаправленный control stream: handshake, heartbeat, invocation requests, operation events/terminal, source events/acks, cancellation, task notifications и protocol errors. Каждое сообщение имеет protocol version, connection generation, message/correlation identity и type-specific body.
+- `Transfer` — двунаправленный gRPC stream для chunked data, с transfer ID, generation binding и metadata; transport chunks не считаются invocation events. Фактическое направление каждой transfer session задаётся `open.direction`; один transfer ID имеет один writer и одного authorized reader.
+- `Health` — только диагностическая готовность; не запускает пользовательские operations.
+
+Одна connection может мультиплексировать независимые вызовы; все frames несут IDs. Сервер обязан ограничивать frame size, active streams и queue bytes. Неизвестный обязательный message kind/profile — явный protocol failure; неизвестное optional extension с namespace/version может игнорироваться только если его semantics помечена optional.
+
+Начальный protobuf message mapping и field numbers опубликованы в `development/protocol/router_module.proto`; этот IDL — wire-level companion к настоящей семантической спецификации. Перед production его необходимо скомпилировать pinned toolchain и дополнить golden fixtures; compatibility требует никогда не переиспользовать field numbers/enum values и резервировать удалённые значения. Изменять семантику можно только через versioned decision, а не неявно в процессе codegen.
+
+### 3.3 Handshake и capability snapshot
+
+1. Router передаёт protocol version range, configured module ID, router instance/connection nonce, разрешённые capability/operation policy и limits.
+2. Module отвечает своей identity, поддерживаемыми версиями и полным descriptor: capabilities, operation IDs, schema profile/version/digest, output/event modes, idempotency declaration, concurrency и media capabilities.
+3. Identity в ответе должна совпасть с configured identity; удалённая identity дополнительно связана с TLS endpoint/token policy. Несовпадение или отсутствие обязательной capability запрещает `Ready`.
+4. Выбирается наивысшая взаимно поддерживаемая совместимая версия. Configured allowlist пересекается с descriptor; модуль не может расширить permissions handshake-ом. Неожиданные capability не маршрутизируются.
+5. Принятый descriptor immutable на connection generation. Его изменение требует нового handshake/generation и drain старой generation.
+6. Descriptor и схемы валидируются до serving; ограничиваются bytes, nesting depth, operations count и validator work.
+
+## 4. Общая модель сообщений и исходов
+
+### 4.1 Invocation
+
+Invocation включает `invocation_id`, `runtime_id`, caller/causal reference, target module ID и generation binding, capability/operation ID + version, schema ID/digest, payload, absolute deadline (локально монотонный; на wire передаётся deadline/remaining budget), trace context и optional idempotency key. Caller не может передать доверенную identity — router выводит её из connection/runtime.
+
+Состояния router: `created → queued → dispatched → accepted? → running? → terminal`. `accepted` и `running` могут быть диагностическими events; отсутствие их не доказывает, что target не исполнил запрос. На invocation устанавливается ровно один immutable terminal outcome:
+
+- `succeeded` — валидный финальный результат;
+- `failed` — известный отказ;
+- `cancelled` — target/router подтвердил terminal cancellation; rollback не подразумевается;
+- `unknown` — запрос мог быть доставлен/исполнен, но доказательного terminal нет.
+
+Outcome отдельно содержит cause (`invalid_input`, `unsupported`, `permission_denied`, `route_not_found`, `unavailable`, `resource_exhausted`, `deadline`, `cancelled`, `module_error`, `provider_error`, `protocol_error`, `transport_lost`, `router_shutdown`, `internal_error`) и execution knowledge (`not_started`, `possibly_started`, `completed`, `not_applicable`). `completed` означает валидный target terminal response, не независимую проверку внешней транзакции.
+
+До dispatch cancel/deadline даёт `not_started`. После dispatch router отправляет cancel best-effort; по истечении cancellation grace без terminal outcome результат — `unknown`, cause указывает cancel/deadline/transport. Первый валидный terminal transition, сериализованный router, побеждает; поздние результаты не переписывают состояние и учитываются только диагностически.
+
+Router не повторяет уже dispatched invocation, включая reconnect. Retry разрешённой operation — новая invocation identity и explicit policy; стабильный idempotency key может связывать логические попытки. `retryable` — hint, не гарантия отсутствия side effect. Exactly-once внешних side effects не обещается.
+
+### 4.2 Streams
+
+Операция объявляет один из режимов: unary result, ordered events + terminal, item stream + terminal. Sequence строго возрастает в рамках stream; глобальный порядок между независимыми calls не гарантирован. Дубликат/пропуск/out-of-order sequence — protocol error для данной invocation (или connection, если framing/state integrity потеряна). После terminal events запрещены. Backpressure через transport flow control и per-call bounded queue; превышение лимита даёт явный resource outcome, не бесконечную буферизацию.
+
+### 4.3 Module-originated request и routing
+
+Модуль инициирует только `route_request` к настроенному route ID, не задаёт произвольный target. Router проверяет initiator generation, runtime active, route permission, целевой module/generation/schema и deadline; создаёт обычную target invocation с causal link; возвращает correlated payload/error. Model destination и runtime creation доступны только отдельным явно разрешённым targets/operations. Нет match — явный `route_not_found`; неоднозначность запрещается при config validation. Никакого implicit model fallback.
+
+Route table для целевой спецификации — explicit, deterministic и без произвольного кода. Base profile поддерживает pass-through typed payload. Общая expression language/transforms не входят в contract; если нужны, задаются отдельным versioned extension или external module operation.
+
+## 5. Composition primitives, без router workflow engine
+
+Внешний module orchestrator строит sequence, branching, retries и interpretation. Router предоставляет primitives:
+
+- запуск нескольких разрешённых invocation под одним causal parent;
+- общий и branch deadline/budget, branch IDs, cancellation;
+- независимые branch outcomes и typed collection результатов;
+- базовые join policies `all` и `any`; `quorum(k)` добавляется только как именованное extension profile после conformance fixtures;
+- per-runtime/per-module/global concurrency limits, fairness/admission policy и overload outcome.
+
+Router не решает предметные условия и не исполняет граф из конфигурации. `all` завершается после terminal всех branches и возвращает outcome каждого branch. `any` завершается после первого валидного success и запрашивает отмену остальных; если все branches terminal без success — возвращает aggregate failure. Отмена незавершённых branches не отменяет уже совершённые side effects; неполученные после cancel результаты могут стать unknown. Branch IDs дедуплицируются в пределах invocation group; повтор branch result не увеличивает completed count. Частичные результаты представлены явно, не скрываются в одной ошибке.
+
+В базовом профиле branch dispatch ограничен конечным списком targets, предоставленным внешним module request и одобренным route policy; динамический произвольный graph/loop не исполняется router. Глубина/число branches ограничены ресурсной политикой.
+
+## 6. Events, tasks и durability
+
+### 6.1 Source events
+
+`source_event` содержит event ID, source module/generation/operation, optional monotonic sequence, event time, runtime/causal reference и typed payload. Router выбирает delivery profile per source route. Profiles имеют явные ack points:
+
+- `volatile-accepted-1`: ack после validation и записи в bounded in-memory queue; downstream processing не подтверждается; router process/host crash может потерять принятые events. Дедупликация действует в пределах объявленного retention и generation. Это единственный обязательный profile первой поставки, согласующийся с clean-fail/no-resume v1.
+- `durable-accepted-1` (future profile): ack только после durable journal commit, с указанными failure domains, ordering, retention, quota/full behavior, recovery/fencing и migration. Нельзя объявить этот profile без storage/crash-consistency implementation и fault-injection conformance.
+- Processing acknowledgement — отдельное terminal receipt/application event, а не переопределение acceptance ack.
+
+Duplicate event ID + одинаковый digest в пределах retention возвращает предыдущее acceptance; payload mismatch — protocol error. Source может передавать sequence; если route требует ordered delivery, gap останавливает/буферизует в пределах configured window и затем выдаёт явный gap outcome, не silently reorders. При перегрузке до acceptance event отклоняется `resource_exhausted`; sender повторяет тот же ID по retry policy.
+
+### 6.2 Tasks и runtimes
+
+Runtime и Task имеют отдельные stable handles; connection не является ownership. `CreateRuntime` быстро возвращает `accepted + runtime_id/task_handle` или reject до создания. Child стартует после acceptance; startup failure — terminal outcome по handle, не отказ create, способный вызвать небезопасное повторение. Повтор create с тем же idempotency key в dedup window возвращает тот же handle, не создавая второго runtime.
+
+В v1 runtime/tasks volatile, process-scoped: при router crash все runtime прекращаются, resume/replay отсутствует. При временном disconnect initiator runtime продолжает работу до собственных deadline/parent policy; terminal outcome удерживается в ограниченном in-memory retention window и доступен после authenticated reconnect/query пока owner/authorization scope действует. Истечение retention явно даёт `result_expired`; не запускать работу заново. Detach допустим только при явном owner transfer policy; базовый profile не позволяет orphan/detach. Parent cancel инициирует cascade cancel; child failure не завершает parent автоматически.
+
+Child config строится из pinned config generation и явно разрешённых overrides. Запрос не может изменять module commands/endpoints, credentials, trust, routes или global policy. Model/profile selection разрешается только по allowlist. Mutable parent context не наследуется — только явный typed input.
+
+### 6.3 Durable extensions
+
+Durable journal — не обещание абстрактной очереди. Любой будущий durable profile обязан нормативно указывать: commit/ack point; process/host/disk/replica failure domains; RPO/RTO; fsync/replication boundary; dedup and retention; ordering; quotas/full behavior; recovery leases/fencing; unknown side effects and reconciliation; schema/config migration. External side effect remains at-least/at-most/unknown unless target participates in idempotency/transaction. Durable recovery does not imply exactly-once.
+
+## 7. Data plane
+
+Control payload несёт typed `DataPart`: kind, media type/encoding, size if known, inline value or `transfer_id`, digest, owner/scope and expiry as applicable. Inline limits настраиваются отдельно для control frame и operation; превышение отвергается до крупной allocation.
+
+Для transfer: create/open под authorization scope; chunks с monotonically increasing sequence и bounded size; receiver enforces total bytes/quota and backpressure; finish проверяет declared length/digest и публикует immutable complete object; abort/timeout/disconnect оставляет transfer incomplete и недоступным как валидный input; cleanup удаляет incomplete/expired data по TTL. Transfer handle — opaque ID, не самостоятельный bearer credential; каждое чтение/запись авторизуется по runtime/caller/target scope. Никакие host filesystem paths или unrestricted URLs не выдаются модулю автоматически.
+
+Базовый профиль поддерживает bounded inline и file/blob transfer. Live audio/video — optional versioned media profile: codec negotiation, timestamp/sequence, clock/source metadata, chunk order, partial consumption/drop policy, bounded jitter buffer, cancel and slow-consumer behavior. Router не транскодирует содержимое; это явная module operation.
+
+## 8. Configuration, generations и lifecycle
+
+### 8.1 Startup configuration
+
+Router принимает уже выбранные launcher-ом sources/arguments; UI и product session отсутствуют. Effective config строится детерминированно:
+
+`built-in defaults → config files в explicit order → explicit CLI overrides → только явно mapped environment values`.
+
+Неявного полного env override нет. Module/route IDs уникальны; duplicate требует явного `replace`, полная замена definition — default, глубокий merge запрещён. Relative paths разрешаются относительно файла-владельца или explicit base directory. Local command + structured argv, не shell string по умолчанию. Remote endpoint задаётся явно. Credential values не хранятся в config/documentation/descriptor; только references к secret source.
+
+Startup выполняет parse/merge/schema/route/model/credential-reference validation до side effects насколько возможно; затем запускает/подключает modules, завершает handshake и только после Ready принимает runtime work. Ошибки содержат source/path без секретов.
+
+### 8.2 Config generation lifecycle
+
+`candidate → validated → published → serving → draining → retired`. Startup immutable snapshot обязателен. Live reconfiguration — versioned control-plane capability: candidate полностью валидируется до atomic publish; новый work видит одну полную generation; активное runtime pinned к config/workflow definition hash. Module generation может замениться после drain; уже dispatched invocation никогда silently replay-ится на новой generation. Rollback публикует новую generation из предыдущего snapshot, не переписывает факты. Для каждого config field class указывается restart-only/live/drain-required.
+
+Первая production итерация может оставить startup-only reload, но должна сохранять generation IDs и pinned execution references, чтобы расширение не меняло semantics.
+
+### 8.3 Module process lifecycle
+
+`configured → starting/connecting → handshaking → ready → serving → draining → stopping → stopped`; ошибки дают `failed` generation. Local process запускается без sandbox/root restriction (доверенная среда); stdout/stderr отделены от protocol; environment наследуется по настроенной policy и не очищается скрыто. Ready только после handshake/descriptor validation. Failure старой generation завершает активные calls как known-not-started только если точно не dispatched, иначе unknown. Reconnect — новое generation, bounded backoff, no replay.
+
+Shutdown: stop admission, send graceful shutdown/cancel, wait configured grace, terminate process group/tree, verify exit; orphan descendant behavior tested on Linux. Remote module принадлежит внешнему supervisor; router closes connection and does not claim remote process stopped. Crash router чисто завершает локальные work; recovery/resume/replay в v1 запрещены.
+
+## 9. Remote trust, credentials, logs и audit
+
+- TLS hostname/certificate verification mandatory; insecure mode запрещён в production profile. Token передаётся только в TLS metadata и не включается в descriptor, errors, traces или logs.
+- Credential reference разрешается из operator-controlled secret source. Rotation: новые connections используют новую credential; старые drain ограниченное время; revocation немедленно запрещает новые handshakes/requests согласно policy. Не логировать credential value/reference contents.
+- Router authorization ограничивает module IDs/operations/routes/control requests, но не sandbox-ит процессы. В подтверждённой доверенной среде model/modules работают с root полномочиями.
+- Обычные логи по умолчанию содержат IDs, generation, state transitions, byte/count metrics и safe error category; не содержат полные payload, credentials, tokens, private keys или stack trace наружу. Full payload audit запрещён implicit; может включаться только explicit operator policy с redaction, access control и retention.
+- Correlation IDs должны связывать module generation → runtime → route → invocation/task/event/transfer без содержания пользовательских данных.
+
+## 10. Model core и action handoff
+
+Model adapters — внутренние Rust components. Core получает neutral typed request, вызывает adapter выбранного runtime, нормализует stream/events/usage/error. Adapter capability descriptor сообщает streaming, media, structured output, action calling и limits. Неподдерживаемая capability — явный отказ до потери данных; fallback не автоматический.
+
+Предлагаемый обязательный model loop принадлежит Model Core, не внешнему module protocol: core отправляет model request, получает ноль или более action requests, router проверяет actions против allowlist именно этого turn и configured route policy, исполняет операции, возвращает результаты core для продолжения только в рамках явного model-loop invocation. Direct module routes не вызывают модель. Model может вернуть несколько actions; core сохраняет causal grouping, router запускает разрешённые calls параллельно в пределах budget, выдаёт результаты с соответствующими IDs. Неизвестный/непредложенный action отвергается без dispatch. Provider-side cancellation/timeout после отправки может быть unknown; автоматический fallback/retry не выполняется без policy.
+
+Внешние caller/module могут запускать root runtime через typed entrypoint; продуктовая история/context не хранится ядром автоматически. Model context между runtime не разделяется.
+
+## 11. Limits и overload
+
+Каждый ресурс имеет явный configured maximum и отказ до переполнения: frame/message bytes, schema/payload bytes/depth/validation CPU, active calls/module/runtime/router, event queue bytes/count, branches/fan-out, child depth/count, task retention/count, transfer bytes/quota/chunk size, stream buffers, log rate, handshake/shutdown time. Безлимитное значение запрещено. Базовые defaults (оператор может только явно изменить вверх/вниз в validated config; профили имеют конечные значения):
+
+| Ресурс | Базовый default |
+|---|---:|
+| Control message/frame | 4 MiB |
+| Inline binary part | 256 KiB; inline JSON payload 1 MiB |
+| Schema descriptor | 1 MiB total, nesting depth 64, максимум 1024 operations/module |
+| Schema validation | payload 8 MiB, nesting depth 64, validation budget 100 ms/request |
+| Active invocation | 64/module, 512/router |
+| Active root runtime | 128/router; child depth 8; child count 32/parent |
+| Branch fan-out group | 32 branches; 128 active branches/runtime |
+| Event queue | 10,000 events and 64 MiB/router, whichever first |
+| Stream buffer | 4 MiB/call; transport flow control enabled |
+| Transfer chunk | 1 MiB; total 2 GiB/transfer, 10 GiB/router concurrent storage quota |
+| Task/event/dedup retention | active task until terminal; terminal task result 1 hour; volatile event dedup 24 hours within process lifetime; invocation dedup until terminal + 10 minutes |
+| Transfer lease | 1 hour after finish unless consumer extends within policy; incomplete transfer 10 minutes |
+| Handshake / graceful shutdown | 15 seconds / 30 seconds; cancellation grace 5 seconds |
+
+These defaults are resource-safety values, not throughput guarantees; deployments may tune them and conformance tests assert configured values, not universal capacity. In-memory retention is still lost on router crash. Overload returns `resource_exhausted` with retry hint where meaningful. Fair scheduling prevents one runtime indefinitely starving others. Limits do not sandbox OS privileges.
+
+## 12. Error, retry и shutdown semantics
+
+Outcome, cause и execution knowledge — независимые оси, как определено в §4. Ошибка до dispatch: `failed + not_started`. Потеря после possible dispatch: `unknown + possibly_started`. Target terminal error: `failed + completed/target-declared knowledge`. Retry hint не является guarantee. Автоматический retry после unknown запрещён. Router shutdown прекращает admission, пытается отменить/drain до deadline, затем завершает local process tree; remote side effects остаются потенциально неизвестными. Router crash в первой поставке не возобновляет никаких runtime, invocation, task или event.
+
+## 13. Versioning и compatibility
+
+Четыре независимые version axes:
+
+1. protocol envelope major/minor;
+2. capability/operation semantic version;
+3. payload schema profile + schema digest/version;
+4. optional extension profile ID/version (delivery, media, durable task, live config).
+
+Major semantic changes требуют новой major/profile version; additive optional fields/operations совместимы лишь при documented unknown-field behavior. Required unknown feature/capability — reject before Ready/use. Нельзя молча понижать security/permission/durability profile. Descriptor snapshot pin-ится generation. Deprecation требует объявленного периода совместимости и conformance fixtures. Никакая compatibility policy не позволяет автоматически трактовать unknown payload как валидный.
+
+## 14. Conformance и Definition of Done
+
+Обязательные semantic tests по наборам:
+
+1. Handshake, identity, version negotiation, descriptor immutability and denied capability.
+2. Unary, stream ordering, multiplexing, schema reject-before-side-effect, duplicate IDs and single terminal.
+3. Cancel/deadline before/after dispatch, race linearization, late terminal and unknown outcome/no replay.
+4. Direct route, authorization, no implicit model call, model action allowlist/handoff.
+5. Parallel branches: `all`/`any`, partial failure, cancel remainder, duplicate branch result, budget/limit.
+6. Concurrent root/child runtime, parent cascade, child error isolation, duplicate create, disconnect/reconnect result retrieval and expiry.
+7. Volatile event ack point, duplicate/digest mismatch, full queue, ordering gap; crash after ack demonstrates permitted loss. Durable profile must not be enabled until its own crash matrix passes.
+8. Transfer partial/disconnect/length/digest/expiry/auth/backpressure; oversized inline reject.
+9. Config deterministic precedence/replace/invalid-before-serving, generation pinning/drain/rollback semantics.
+10. Process exit, malformed framing, UDS permissions, graceful/process-tree shutdown, remote TLS hostname/token/revocation.
+11. Synthetic secrets absent from diagnostics; payload absent by default; logs preserve causal chain.
+12. Two independent non-Rust module implementations pass required base profile without Rust SDK; Rust implementation passes same golden fixtures.
+
+Race harnesses use deterministic gates, not sleeps. Fault injection targets every acceptance/dispatch/terminal/ack/transfer/config-publish boundary. Tests assert side-effect counts and allowed uncertainty, not only returned errors.
+
+The architecture and base-profile semantics are specified here; implementation must preserve them. Protobuf compilation, finite deployment tuning, Linux process lifecycle tests, remote/inter-language interoperability, schema golden vectors and fault-injection fixtures are implementation validation work, not prerequisites for starting implementation. If these tests reveal that a normative requirement cannot be met, propose an explicit versioned change rather than silently weakening the contract.
+
+## 15. Delivery and implementation phases
+
+- **Base profile:** synchronous and streaming invocations, explicit routes, runtime concurrency, module lifecycle, root/child handles with volatile state, bounded event acceptance, bounded inline + transfer, model core/action loop, errors/cancel, Linux UDS + remote TLS, startup config, observability and conformance.
+- **Extension: durable delivery/tasks:** only after storage ownership/failure domain, journal transactions, fencing and crash matrix are specified; no change to base ack meaning.
+- **Extension: live media:** only with codec/chunk/clock/partial semantics and slow-consumer fixtures.
+- **Extension: live config generations:** atomic publish/drain/rollback; base startup snapshot remains valid.
+- **Extension: quorum or richer composition:** versioned primitive profile, still no router-owned domain graph.
+
+Phase ordering can change based on use cases, but no implementation may silently advertise an extension profile whose guarantees it does not meet. This specification authorizes implementation of the base profile; it does not claim future durability/recovery features are implemented.
+
+## 16. Superseded documents
+
+`router-platform-foundation.md`, `router-platform-scenario-matrix.md`, `router-platform-decision-analysis.md`, `router-core-contract-semantics.md`, `router-delivery-semantics.md`, `router-runtime-model.md`, `routing-rules.md`, `router-configuration.md`, `model-core-boundary.md`, `router-error-model.md`, `router-core-module-process-proposal.md`, `payload-schema-profile.md`, `protocol-stack-evaluation.md` and `protocol-conformance-plan.md` remain rationale/design history and detailed supporting material. If any statement conflicts with this specification, this document wins. Do not copy their historical open questions into implementation tasks without checking this specification.

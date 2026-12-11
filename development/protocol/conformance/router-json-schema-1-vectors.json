@@ -1,0 +1,80 @@
+{
+  "profile": "router-json-schema-1",
+  "vectors": [
+    {
+      "id": "object-required-valid",
+      "schema": {"type":"object","properties":{"name":{"type":"string","minLength":1},"age":{"type":"integer","minimum":0}},"required":["name"],"additionalProperties":false},
+      "instances": [
+        {"value":{"name":"Ada","age":37},"valid":true},
+        {"value":{"name":"A"},"valid":true},
+        {"value":{"age":37},"valid":false},
+        {"value":{"name":"Ada","extra":1},"valid":false},
+        {"value":{"name":"","age":-1},"valid":false}
+      ]
+    },
+    {
+      "id": "array-items-and-bounds",
+      "schema": {"type":"array","items":{"type":"integer","minimum":0},"minItems":1,"maxItems":3,"uniqueItems":true},
+      "instances": [
+        {"value":[0,1,2],"valid":true},
+        {"value":[],"valid":false},
+        {"value":[1,1],"valid":false},
+        {"value":[-1],"valid":false},
+        {"value":[1,2,3,4],"valid":false}
+      ]
+    },
+    {
+      "id": "enum-const-number-bounds",
+      "schema": {"type":"number","minimum":0,"exclusiveMaximum":10,"enum":[0,1,2,9.5]},
+      "instances": [
+        {"value":0,"valid":true},
+        {"value":9.5,"valid":true},
+        {"value":10,"valid":false},
+        {"value":3,"valid":false},
+        {"value":-1,"valid":false}
+      ]
+    },
+    {
+      "id": "local-ref",
+      "schema": {"$defs":{"label":{"type":"string","maxLength":4}},"$ref":"#/$defs/label"},
+      "instances": [
+        {"value":"okay","valid":true},
+        {"value":"longer","valid":false},
+        {"value":4,"valid":false}
+      ]
+    },
+    {
+      "id": "json-types",
+      "schema": {"type":"object","properties":{"flag":{"type":"boolean"},"nothing":{"type":"null"}},"required":["flag","nothing"],"additionalProperties":false},
+      "instances": [
+        {"value":{"flag":true,"nothing":null},"valid":true},
+        {"value":{"flag":1,"nothing":null},"valid":false},
+        {"value":{"flag":false,"nothing":"null"},"valid":false}
+      ]
+    },
+    {
+      "id": "unsupported-keywords-rejected-at-handshake",
+      "schema": {"type":"string","pattern":"^x"},
+      "schemaValid": false,
+      "instances": []
+    },
+    {
+      "id": "object-policy-required-at-handshake",
+      "schema": {"type":"object","properties":{"x":{"type":"integer"}}},
+      "schemaValid": false,
+      "instances": []
+    },
+    {
+      "id": "array-items-required-at-handshake",
+      "schema": {"type":"array","maxItems":2},
+      "schemaValid": false,
+      "instances": []
+    },
+    {
+      "id": "external-ref-rejected-at-handshake",
+      "schema": {"$ref":"https://example.invalid/schema"},
+      "schemaValid": false,
+      "instances": []
+    }
+  ]
+}
