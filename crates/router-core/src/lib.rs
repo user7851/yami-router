@@ -67,9 +67,150 @@ impl fmt::Display for IdError {
 
 impl std::error::Error for IdError {}
 
+#[derive(Clone, Copy, Debug, Eq, PartialEq, Serialize, Deserialize)]
+#[serde(rename_all = "snake_case")]
+pub enum OutcomeKind {
+    Succeeded,
+    Failed,
+    Cancelled,
+    Unknown,
+}
+
+#[derive(Clone, Copy, Debug, Eq, PartialEq, Serialize, Deserialize)]
+#[serde(rename_all = "snake_case")]
+pub enum CauseCategory {
+    InvalidInput,
+    Unsupported,
+    PermissionDenied,
+    RouteNotFound,
+    AmbiguousRoute,
+    ConfigurationError,
+    Unavailable,
+    ResourceExhausted,
+    Deadline,
+    Cancelled,
+    ModuleError,
+    ProviderError,
+    ProtocolError,
+    TransportLost,
+    RouterShutdown,
+    RouterFailure,
+    InternalError,
+    ResultExpired,
+    EventGap,
+}
+
+#[derive(Clone, Copy, Debug, Eq, PartialEq, Serialize, Deserialize)]
+#[serde(rename_all = "snake_case")]
+pub enum ExecutionKnowledge {
+    NotStarted,
+    PossiblyStarted,
+    Completed,
+    NotApplicable,
+}
+
+#[derive(Clone, Debug, Eq, PartialEq, Serialize, Deserialize)]
+pub struct TerminalOutcome {
+    pub outcome: OutcomeKind,
+    pub cause: Option<CauseCategory>,
+    pub execution: ExecutionKnowledge,
+    pub safe_message: Option<String>,
+    pub diagnostic_id: Option<OpaqueId>,
+    pub retry_hint: bool,
+    pub target_code_namespace: Option<String>,
+    pub target_code: Option<String>,
+}
+
+impl TerminalOutcome {
+    pub fn validate(&self) -> Result<(), TerminalOutcomeError> {
+        match (self.outcome, self.cause, self.execution) {
+            (OutcomeKind::Succeeded, None, ExecutionKnowledge::Completed) => Ok(()),
+            (OutcomeKind::Succeeded, _, _) => Err(TerminalOutcomeError::InvalidSuccess),
+            (OutcomeKind::Unknown, Some(_), ExecutionKnowledge::PossiblyStarted) => Ok(()),
+            (OutcomeKind::Unknown, _, _) => Err(TerminalOutcomeError::InvalidUnknown),
+            (_, Some(_), _) => Ok(()),
+            (_, None, _) => Err(TerminalOutcomeError::MissingCause),
+        }
+    }
+}
+
+#[derive(Clone, Copy, Debug, Eq, PartialEq)]
+pub enum TerminalOutcomeError {
+    InvalidSuccess,
+    InvalidUnknown,
+    MissingCause,
+}
+
+impl fmt::Display for TerminalOutcomeError {
+    fn fmt(&self, formatter: &mut fmt::Formatter<'_>) -> fmt::Result {
+        let message = match self {
+            Self::InvalidSuccess => "succeeded outcome requires no cause and completed execution",
+            Self::InvalidUnknown => {
+                "unknown outcome requires a cause and possibly_started execution"
+            }
+            Self::MissingCause => "non-success outcome requires a cause",
+        };
+        formatter.write_str(message)
+    }
+}
+
+impl std::error::Error for TerminalOutcomeError {}
+
 #[cfg(test)]
 mod tests {
-    use super::{IdError, OpaqueId};
+    use super::{
+        CauseCategory, ExecutionKnowledge, IdError, OpaqueId, OutcomeKind, TerminalOutcome,
+    };
+
+    #[test]
+    fn terminal_outcome_round_trips_snake_case_semantics() {
+        let outcome = TerminalOutcome {
+            outcome: OutcomeKind::Unknown,
+            cause: Some(CauseCategory::TransportLost),
+            execution: ExecutionKnowledge::PossiblyStarted,
+            safe_message: Some("connection lost".to_owned()),
+            diagnostic_id: Some(OpaqueId::new("diag-1").unwrap()),
+            retry_hint: false,
+            target_code_namespace: None,
+            target_code: None,
+        };
+        let json = serde_json::to_value(&outcome).unwrap();
+        assert_eq!(json["outcome"], "unknown");
+        assert_eq!(json["cause"], "transport_lost");
+        assert_eq!(json["execution"], "possibly_started");
+        assert_eq!(
+            serde_json::from_value::<TerminalOutcome>(json).unwrap(),
+            outcome
+        );
+        assert_eq!(outcome.validate(), Ok(()));
+    }
+
+    #[test]
+    fn terminal_outcome_rejects_inconsistent_semantics() {
+        let outcome = TerminalOutcome {
+            outcome: OutcomeKind::Succeeded,
+            cause: Some(CauseCategory::TransportLost),
+            execution: ExecutionKnowledge::PossiblyStarted,
+            safe_message: None,
+            diagnostic_id: None,
+            retry_hint: true,
+            target_code_namespace: None,
+            target_code: None,
+        };
+        assert!(outcome.validate().is_err());
+
+        let outcome = TerminalOutcome {
+            outcome: OutcomeKind::Failed,
+            cause: None,
+            execution: ExecutionKnowledge::NotStarted,
+            safe_message: None,
+            diagnostic_id: None,
+            retry_hint: false,
+            target_code_namespace: None,
+            target_code: None,
+        };
+        assert!(outcome.validate().is_err());
+    }
 
     #[test]
     fn accepts_opaque_ids_without_interpreting_their_format() {
