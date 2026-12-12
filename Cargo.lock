@@ -736,6 +736,7 @@ dependencies = [
 name = "router-core"
 version = "0.1.0"
 dependencies = [
+ "prost",
  "router-json-schema",
  "router-protocol",
  "serde",

@@ -1,12 +1,13 @@
 use std::collections::HashMap;
 use std::fmt;
 
+use prost::Message;
 use router_protocol::v1 as wire;
 use router_protocol::v1::server_frame::Body;
 
 use crate::{
     ConnectAdmission, ConnectAdmissionError, InvocationId, InvocationLifecycle, InvocationStage,
-    JsonPayload, PayloadRole, TerminalDisposition, TerminalOutcome, WireMappingError,
+    JsonPayload, PayloadRole, TerminalDisposition, TerminalOutcome,
 };
 
 #[derive(Clone, Copy, Debug, Eq, PartialEq)]
@@ -21,15 +22,11 @@ pub enum RuntimeFrameError {
     Admission(ConnectAdmissionError),
     UnexpectedFrameBody,
     UnknownInvocation,
+    InvalidInvocationId,
     DuplicateInvocation,
     InvalidTransition,
-    UnexpectedEventForOutputMode,
-    InvalidEventSequence,
-    InvalidOperationEvent,
+    InvalidTerminalSemantics,
     UnsupportedRuntimeFrame,
-    InvalidTerminal(WireMappingError),
-    InvalidTerminalPayload(crate::PayloadValidationError),
-    InvalidPayload(crate::PayloadValidationError),
 }
 
 impl fmt::Display for RuntimeFrameError {
@@ -42,26 +39,20 @@ impl fmt::Display for RuntimeFrameError {
             Self::UnknownInvocation => {
                 formatter.write_str("runtime server frame references an unknown invocation")
             }
+            Self::InvalidInvocationId => {
+                formatter.write_str("runtime server frame has a missing or invalid invocation ID")
+            }
             Self::DuplicateInvocation => {
                 formatter.write_str("invocation ID is already registered on this generation")
             }
             Self::InvalidTransition => {
                 formatter.write_str("runtime server frame is invalid for the invocation state")
             }
-            Self::UnexpectedEventForOutputMode => {
-                formatter.write_str("operation event is not allowed by the invocation output mode")
-            }
-            Self::InvalidEventSequence => {
-                formatter.write_str("operation event sequence is duplicate or out of order")
-            }
-            Self::InvalidOperationEvent => {
-                formatter.write_str("operation event lacks required fields or has an invalid body")
+            Self::InvalidTerminalSemantics => {
+                formatter.write_str("terminal outcome is invalid for this invocation")
             }
             Self::UnsupportedRuntimeFrame => formatter
                 .write_str("runtime server frame body is not implemented by this processor"),
-            Self::InvalidTerminal(error) => error.fmt(formatter),
-            Self::InvalidTerminalPayload(error) => error.fmt(formatter),
-            Self::InvalidPayload(error) => error.fmt(formatter),
         }
     }
 }
@@ -103,6 +94,14 @@ pub enum InvocationUpdate {
     Diagnostic(RuntimeDiagnostic),
     Accepted(InvocationId),
     Started(InvocationId),
+    EventBuffered {
+        invocation_id: InvocationId,
+        sequence: u64,
+    },
+    LifecycleAction {
+        invocation_id: InvocationId,
+        action: crate::InvocationAction,
+    },
     OperationEvent {
         invocation_id: InvocationId,
         sequence: u64,
@@ -122,13 +121,15 @@ struct TrackedInvocation {
     operation_id: String,
     output_mode: InvocationOutputMode,
     lifecycle: InvocationLifecycle,
-    last_event_sequence: Option<u64>,
+    stream_buffer: crate::BoundedEventBuffer<InvocationUpdate>,
 }
 
 #[derive(Clone, Debug)]
 pub struct ConnectRuntime {
     admission: ConnectAdmission,
     invocations: HashMap<InvocationId, TrackedInvocation>,
+    stream_buffer_events: usize,
+    stream_buffer_bytes: usize,
 }
 
 impl ConnectRuntime {
@@ -136,7 +137,23 @@ impl ConnectRuntime {
         Self {
             admission,
             invocations: HashMap::new(),
+            stream_buffer_events: crate::DEFAULT_STREAM_BUFFER_EVENTS,
+            stream_buffer_bytes: crate::DEFAULT_STREAM_BUFFER_BYTES,
         }
+    }
+
+    pub fn with_stream_buffer_limits(
+        admission: ConnectAdmission,
+        max_events_per_invocation: usize,
+        max_bytes_per_invocation: usize,
+    ) -> Result<Self, crate::StreamBufferError> {
+        crate::BoundedEventBuffer::<()>::new(max_events_per_invocation, max_bytes_per_invocation)?;
+        Ok(Self {
+            admission,
+            invocations: HashMap::new(),
+            stream_buffer_events: max_events_per_invocation,
+            stream_buffer_bytes: max_bytes_per_invocation,
+        })
     }
 
     pub fn admission(&self) -> &ConnectAdmission {
@@ -147,11 +164,135 @@ impl ConnectRuntime {
         &mut self.admission
     }
 
+    pub fn pop_buffered_event(&mut self, invocation_id: &InvocationId) -> Option<InvocationUpdate> {
+        let tracked = self.invocations.get_mut(invocation_id)?;
+        tracked.stream_buffer.pop().map(|event| event.value)
+    }
+
+    pub fn buffered_event_count(&self, invocation_id: &InvocationId) -> Option<usize> {
+        self.invocations
+            .get(invocation_id)
+            .map(|tracked| tracked.stream_buffer.len())
+    }
+
+    pub fn buffered_event_bytes(&self, invocation_id: &InvocationId) -> Option<usize> {
+        self.invocations
+            .get(invocation_id)
+            .map(|tracked| tracked.stream_buffer.buffered_bytes())
+    }
+
+    pub fn invocation_lifecycle(
+        &self,
+        invocation_id: &InvocationId,
+    ) -> Option<&InvocationLifecycle> {
+        self.invocations
+            .get(invocation_id)
+            .map(|tracked| &tracked.lifecycle)
+    }
+
+    pub fn observe_invocation_deadline(
+        &mut self,
+        invocation_id: &InvocationId,
+        now: std::time::Instant,
+    ) -> Result<InvocationUpdate, RuntimeFrameError> {
+        self.apply_lifecycle_action(invocation_id, |lifecycle| lifecycle.observe_deadline(now))
+    }
+
+    pub fn request_invocation_cancel(
+        &mut self,
+        invocation_id: &InvocationId,
+        now: std::time::Instant,
+    ) -> Result<InvocationUpdate, RuntimeFrameError> {
+        self.apply_lifecycle_action(invocation_id, |lifecycle| lifecycle.request_cancel(now))
+    }
+
+    pub fn observe_invocation_cancel_grace(
+        &mut self,
+        invocation_id: &InvocationId,
+        now: std::time::Instant,
+    ) -> Result<InvocationUpdate, RuntimeFrameError> {
+        self.apply_lifecycle_action(invocation_id, |lifecycle| {
+            lifecycle.observe_cancel_grace(now)
+        })
+    }
+
+    fn apply_lifecycle_action(
+        &mut self,
+        invocation_id: &InvocationId,
+        transition: impl FnOnce(
+            &mut InvocationLifecycle,
+        )
+            -> Result<crate::InvocationAction, crate::InvocationTransitionError>,
+    ) -> Result<InvocationUpdate, RuntimeFrameError> {
+        let tracked = self
+            .invocations
+            .get_mut(invocation_id)
+            .ok_or(RuntimeFrameError::UnknownInvocation)?;
+        let action =
+            transition(&mut tracked.lifecycle).map_err(|_| RuntimeFrameError::InvalidTransition)?;
+        let update = if action == crate::InvocationAction::TerminalApplied {
+            let outcome = tracked
+                .lifecycle
+                .terminal()
+                .cloned()
+                .ok_or(RuntimeFrameError::InvalidTransition)?;
+            InvocationUpdate::Terminal {
+                invocation_id: invocation_id.clone(),
+                outcome,
+                disposition: TerminalDisposition::Applied,
+            }
+        } else {
+            InvocationUpdate::LifecycleAction {
+                invocation_id: invocation_id.clone(),
+                action,
+            }
+        };
+        Ok(update)
+    }
+
+    pub fn fail_invocation_stream_overflow(
+        &mut self,
+        invocation_id: &InvocationId,
+    ) -> Result<InvocationUpdate, RuntimeFrameError> {
+        let tracked = self
+            .invocations
+            .get_mut(invocation_id)
+            .ok_or(RuntimeFrameError::UnknownInvocation)?;
+        if tracked.lifecycle.terminal().is_some() {
+            return Ok(diagnostic(
+                RuntimeDiagnosticKind::EventAfterTerminal,
+                Some(invocation_id.clone()),
+            ));
+        }
+        if !matches!(
+            tracked.lifecycle.stage(),
+            InvocationStage::Dispatched | InvocationStage::Accepted | InvocationStage::Running
+        ) {
+            return Err(RuntimeFrameError::InvalidTransition);
+        }
+        apply_resource_exhausted(invocation_id, tracked)
+    }
+
     pub fn register_dispatched_invocation(
         &mut self,
         invocation_id: InvocationId,
         operation_id: impl Into<String>,
         output_mode: InvocationOutputMode,
+    ) -> Result<(), RuntimeFrameError> {
+        self.register_dispatched_invocation_with_timing(
+            invocation_id,
+            operation_id,
+            output_mode,
+            crate::InvocationTiming::new(None, crate::DEFAULT_CANCELLATION_GRACE),
+        )
+    }
+
+    pub fn register_dispatched_invocation_with_timing(
+        &mut self,
+        invocation_id: InvocationId,
+        operation_id: impl Into<String>,
+        output_mode: InvocationOutputMode,
+        timing: crate::InvocationTiming,
     ) -> Result<(), RuntimeFrameError> {
         if !self.admission.is_ready() {
             return Err(RuntimeFrameError::InvalidTransition);
@@ -159,7 +300,7 @@ impl ConnectRuntime {
         if self.invocations.contains_key(&invocation_id) {
             return Err(RuntimeFrameError::DuplicateInvocation);
         }
-        let mut lifecycle = InvocationLifecycle::new();
+        let mut lifecycle = InvocationLifecycle::with_timing(timing);
         lifecycle
             .queue()
             .and_then(|()| lifecycle.dispatch())
@@ -170,7 +311,11 @@ impl ConnectRuntime {
                 operation_id: operation_id.into(),
                 output_mode,
                 lifecycle,
-                last_event_sequence: None,
+                stream_buffer: crate::BoundedEventBuffer::new(
+                    self.stream_buffer_events,
+                    self.stream_buffer_bytes,
+                )
+                .expect("nonzero protocol stream buffer defaults"),
             },
         );
         Ok(())
@@ -192,6 +337,7 @@ impl ConnectRuntime {
             .admission
             .validate_runtime_server_frame(frame)
             .map_err(RuntimeFrameError::Admission)?;
+        let frame_charge = frame.encoded_len();
         let Some(body) = frame.body else {
             return Err(RuntimeFrameError::UnexpectedFrameBody);
         };
@@ -213,14 +359,16 @@ impl ConnectRuntime {
             Body::Accepted(value) => self.accepted(value).map(ConnectRuntimeUpdate::Invocation),
             Body::Started(value) => self.started(value).map(ConnectRuntimeUpdate::Invocation),
             Body::OperationEvent(value) => self
-                .operation_event(value)
+                .operation_event(value, frame_charge)
                 .map(ConnectRuntimeUpdate::Invocation),
             Body::Terminal(value) => self.terminal(value).map(ConnectRuntimeUpdate::Invocation),
             Body::HandshakeAck(_) | Body::Ready(_) => Err(RuntimeFrameError::UnexpectedFrameBody),
             _ => Err(RuntimeFrameError::UnsupportedRuntimeFrame),
         };
-        if result.is_err() {
-            self.admission.fail();
+        if let Err(error) = &result {
+            if !matches!(error, RuntimeFrameError::InvalidTerminalSemantics) {
+                self.admission.fail();
+            }
         }
         result
     }
@@ -284,6 +432,7 @@ impl ConnectRuntime {
     fn operation_event(
         &mut self,
         value: wire::OperationEvent,
+        charged_bytes: usize,
     ) -> Result<InvocationUpdate, RuntimeFrameError> {
         let id = invocation_id(value.invocation_id)?;
         let Some(tracked) = self.invocations.get_mut(&id) else {
@@ -299,22 +448,16 @@ impl ConnectRuntime {
             ));
         }
         if tracked.output_mode == InvocationOutputMode::Unary {
-            return Err(RuntimeFrameError::UnexpectedEventForOutputMode);
+            return fail_invocation_protocol(&id, tracked);
         }
         if value.event_kind.is_empty() || (value.payload.is_none() && value.data.is_empty()) {
-            return Err(RuntimeFrameError::InvalidOperationEvent);
+            return fail_invocation_protocol(&id, tracked);
         }
         if !matches!(
             tracked.lifecycle.stage(),
             InvocationStage::Dispatched | InvocationStage::Accepted | InvocationStage::Running
         ) {
             return Err(RuntimeFrameError::InvalidTransition);
-        }
-        if tracked
-            .last_event_sequence
-            .is_some_and(|previous| value.sequence <= previous)
-        {
-            return Err(RuntimeFrameError::InvalidEventSequence);
         }
         let payload = value.payload.as_ref().map(JsonPayload::from);
         if let Some(payload) = &payload {
@@ -327,10 +470,36 @@ impl ConnectRuntime {
             } else {
                 PayloadRole::Output
             };
-            admitted
-                .schemas()
-                .validate_payload(&tracked.operation_id, role, payload)
-                .map_err(RuntimeFrameError::InvalidPayload)?;
+            if let Err(error) =
+                admitted
+                    .schemas()
+                    .validate_payload(&tracked.operation_id, role, payload)
+            {
+                return fail_invocation_with_cause(&id, tracked, error.cause(role));
+            }
+        }
+        let update = InvocationUpdate::OperationEvent {
+            invocation_id: id.clone(),
+            sequence: value.sequence,
+            event_kind: value.event_kind,
+            payload,
+            data: value.data,
+        };
+        if let Err(error) = tracked.lifecycle.accept_stream_event(
+            &mut tracked.stream_buffer,
+            value.sequence,
+            charged_bytes,
+            update.clone(),
+        ) {
+            match error {
+                crate::StreamBufferError::InvalidSequence => {
+                    return fail_invocation_protocol(&id, tracked);
+                }
+                crate::StreamBufferError::Full | crate::StreamBufferError::EventTooLarge => {
+                    return apply_resource_exhausted(&id, tracked);
+                }
+                _ => return Err(RuntimeFrameError::InvalidTransition),
+            }
         }
         if tracked.lifecycle.stage() != InvocationStage::Running {
             tracked
@@ -338,13 +507,9 @@ impl ConnectRuntime {
                 .start()
                 .map_err(|_| RuntimeFrameError::InvalidTransition)?;
         }
-        tracked.last_event_sequence = Some(value.sequence);
-        Ok(InvocationUpdate::OperationEvent {
+        Ok(InvocationUpdate::EventBuffered {
             invocation_id: id,
             sequence: value.sequence,
-            event_kind: value.event_kind,
-            payload,
-            data: value.data,
         })
     }
 
@@ -360,20 +525,29 @@ impl ConnectRuntime {
         let wire_outcome = value
             .outcome
             .as_ref()
-            .ok_or(RuntimeFrameError::InvalidTerminal(
-                WireMappingError::InvalidTerminalSemantics,
-            ))?;
-        let outcome =
-            TerminalOutcome::try_from(wire_outcome).map_err(RuntimeFrameError::InvalidTerminal)?;
+            .ok_or(RuntimeFrameError::InvalidTerminalSemantics)?;
+        let outcome = match TerminalOutcome::try_from(wire_outcome) {
+            Ok(outcome) => outcome,
+            Err(_) if tracked.lifecycle.terminal().is_some() => {
+                return Ok(diagnostic(
+                    RuntimeDiagnosticKind::ConflictingLateTerminal,
+                    Some(id),
+                ));
+            }
+            Err(_) => return Err(RuntimeFrameError::InvalidTerminalSemantics),
+        };
         if let Some(payload) = &outcome.result {
             let admitted = self
                 .admission
                 .admitted_generation()
                 .ok_or(RuntimeFrameError::InvalidTransition)?;
-            admitted
-                .schemas()
-                .validate_payload(&tracked.operation_id, PayloadRole::Output, payload)
-                .map_err(RuntimeFrameError::InvalidTerminalPayload)?;
+            if let Err(error) = admitted.schemas().validate_payload(
+                &tracked.operation_id,
+                PayloadRole::Output,
+                payload,
+            ) {
+                return fail_invocation_with_cause(&id, tracked, error.cause(PayloadRole::Output));
+            }
         }
         if let Some(previous) = previous_terminal {
             let kind = if previous == outcome {
@@ -400,6 +574,72 @@ impl ConnectRuntime {
     }
 }
 
+fn fail_invocation_protocol(
+    invocation_id: &InvocationId,
+    tracked: &mut TrackedInvocation,
+) -> Result<InvocationUpdate, RuntimeFrameError> {
+    fail_invocation_with_cause(invocation_id, tracked, crate::CauseCategory::ProtocolError)
+}
+
+fn fail_invocation_with_cause(
+    invocation_id: &InvocationId,
+    tracked: &mut TrackedInvocation,
+    cause: crate::CauseCategory,
+) -> Result<InvocationUpdate, RuntimeFrameError> {
+    if tracked.lifecycle.terminal().is_some() {
+        return Ok(diagnostic(
+            RuntimeDiagnosticKind::EventAfterTerminal,
+            Some(invocation_id.clone()),
+        ));
+    }
+    let outcome = TerminalOutcome {
+        outcome: crate::OutcomeKind::Failed,
+        cause: Some(cause),
+        execution: crate::ExecutionKnowledge::PossiblyStarted,
+        result: None,
+        safe_message: None,
+        diagnostic_id: None,
+        retry_hint: false,
+        target_code_namespace: None,
+        target_code: None,
+    };
+    tracked
+        .lifecycle
+        .finish(outcome.clone())
+        .map_err(|_| RuntimeFrameError::InvalidTransition)?;
+    Ok(InvocationUpdate::Terminal {
+        invocation_id: invocation_id.clone(),
+        outcome,
+        disposition: TerminalDisposition::Applied,
+    })
+}
+
+fn apply_resource_exhausted(
+    invocation_id: &InvocationId,
+    tracked: &mut TrackedInvocation,
+) -> Result<InvocationUpdate, RuntimeFrameError> {
+    let outcome = TerminalOutcome {
+        outcome: crate::OutcomeKind::Failed,
+        cause: Some(crate::CauseCategory::ResourceExhausted),
+        execution: crate::ExecutionKnowledge::PossiblyStarted,
+        result: None,
+        safe_message: None,
+        diagnostic_id: None,
+        retry_hint: false,
+        target_code_namespace: None,
+        target_code: None,
+    };
+    tracked
+        .lifecycle
+        .finish(outcome.clone())
+        .map_err(|_| RuntimeFrameError::InvalidTransition)?;
+    Ok(InvocationUpdate::Terminal {
+        invocation_id: invocation_id.clone(),
+        outcome,
+        disposition: TerminalDisposition::Applied,
+    })
+}
+
 fn diagnostic(
     kind: RuntimeDiagnosticKind,
     invocation_id: Option<InvocationId>,
@@ -411,12 +651,13 @@ fn diagnostic(
 }
 
 fn invocation_id(value: Option<wire::Id>) -> Result<InvocationId, RuntimeFrameError> {
-    let value = value.ok_or(RuntimeFrameError::InvalidTransition)?;
-    InvocationId::new(value.value).map_err(|_| RuntimeFrameError::InvalidTransition)
+    let value = value.ok_or(RuntimeFrameError::InvalidInvocationId)?;
+    InvocationId::new(value.value).map_err(|_| RuntimeFrameError::InvalidInvocationId)
 }
 
 #[cfg(test)]
 mod tests {
+    use prost::Message;
     use router_protocol::v1 as wire;
     use wire::server_frame;
 
@@ -572,13 +813,22 @@ mod tests {
         for (sequence, message_id) in [(10, "event-1"), (11, "event-2")] {
             assert!(matches!(
                 handler.process_server_frame(server(event(sequence, true), message_id)),
-                Ok(ConnectRuntimeUpdate::Invocation(InvocationUpdate::OperationEvent {
+                Ok(ConnectRuntimeUpdate::Invocation(InvocationUpdate::EventBuffered {
                     invocation_id,
                     sequence: actual,
-                    ..
                 })) if invocation_id == id && actual == sequence
             ));
         }
+        assert_eq!(handler.buffered_event_count(&id), Some(2));
+        assert_eq!(
+            handler.buffered_event_bytes(&id),
+            Some(2 * server(event(10, true), "event-1").encoded_len())
+        );
+        assert!(matches!(
+            handler.pop_buffered_event(&id),
+            Some(InvocationUpdate::OperationEvent { sequence: 10, .. })
+        ));
+        assert_eq!(handler.buffered_event_count(&id), Some(1));
         assert!(handler.admission().is_ready());
     }
 
@@ -606,11 +856,118 @@ mod tests {
                 InvocationOutputMode::Events,
             )
             .unwrap();
+        let update = runtime
+            .process_server_frame(server(event(1, false), "bad-payload"))
+            .unwrap();
         assert!(matches!(
-            runtime.process_server_frame(server(event(1, false), "bad-payload")),
-            Err(RuntimeFrameError::InvalidPayload(_))
+            update,
+            ConnectRuntimeUpdate::Invocation(InvocationUpdate::Terminal {
+                outcome: crate::TerminalOutcome {
+                    outcome: crate::OutcomeKind::Failed,
+                    cause: Some(crate::CauseCategory::ProtocolError),
+                    execution: crate::ExecutionKnowledge::PossiblyStarted,
+                    ..
+                },
+                disposition: TerminalDisposition::Applied,
+                ..
+            })
         ));
-        assert!(!runtime.admission().is_ready());
+        assert!(runtime.admission().is_ready());
+        assert_eq!(
+            runtime.buffered_event_count(&InvocationId::new("inv-1").unwrap()),
+            Some(0)
+        );
+
+        let mut malformed_runtime = ConnectRuntime::new(runtime.admission().clone());
+        let malformed_id = InvocationId::new("inv-malformed").unwrap();
+        malformed_runtime
+            .register_dispatched_invocation(
+                malformed_id.clone(),
+                "lookup",
+                InvocationOutputMode::Events,
+            )
+            .unwrap();
+        let mut malformed = server_frame::Body::OperationEvent(wire::OperationEvent {
+            invocation_id: Some(wire::Id {
+                value: malformed_id.as_str().to_owned(),
+            }),
+            sequence: 1,
+            event_kind: String::new(),
+            payload: Some(json_payload(true)),
+            data: vec![],
+        });
+        assert!(matches!(
+            malformed_runtime.process_server_frame(server(malformed.clone(), "malformed-event")),
+            Ok(ConnectRuntimeUpdate::Invocation(
+                InvocationUpdate::Terminal {
+                    outcome: crate::TerminalOutcome {
+                        cause: Some(crate::CauseCategory::ProtocolError),
+                        ..
+                    },
+                    ..
+                }
+            ))
+        ));
+        assert!(malformed_runtime.admission().is_ready());
+
+        let mut unary_runtime = ConnectRuntime::new(malformed_runtime.admission().clone());
+        let unary_id = InvocationId::new("inv-unary").unwrap();
+        unary_runtime
+            .register_dispatched_invocation(unary_id.clone(), "lookup", InvocationOutputMode::Unary)
+            .unwrap();
+        if let server_frame::Body::OperationEvent(event) = &mut malformed {
+            event.invocation_id = Some(wire::Id {
+                value: unary_id.as_str().to_owned(),
+            });
+        }
+        assert!(matches!(
+            unary_runtime.process_server_frame(server(malformed, "unexpected-event")),
+            Ok(ConnectRuntimeUpdate::Invocation(
+                InvocationUpdate::Terminal {
+                    outcome: crate::TerminalOutcome {
+                        cause: Some(crate::CauseCategory::ProtocolError),
+                        ..
+                    },
+                    ..
+                }
+            ))
+        ));
+        assert!(unary_runtime.admission().is_ready());
+
+        let mut bad_payload_runtime = ConnectRuntime::new(runtime.admission().clone());
+        let bad_payload_id = InvocationId::new("inv-bad-payload").unwrap();
+        bad_payload_runtime
+            .register_dispatched_invocation(
+                bad_payload_id.clone(),
+                "lookup",
+                InvocationOutputMode::Events,
+            )
+            .unwrap();
+        let update = bad_payload_runtime
+            .process_server_frame(server(
+                server_frame::Body::OperationEvent(wire::OperationEvent {
+                    invocation_id: Some(wire::Id {
+                        value: bad_payload_id.as_str().to_owned(),
+                    }),
+                    sequence: 1,
+                    event_kind: "update".to_owned(),
+                    payload: Some(json_payload(false)),
+                    data: vec![],
+                }),
+                "invalid-payload",
+            ))
+            .unwrap();
+        assert!(matches!(
+            update,
+            ConnectRuntimeUpdate::Invocation(InvocationUpdate::Terminal {
+                outcome: crate::TerminalOutcome {
+                    cause: Some(crate::CauseCategory::ProtocolError),
+                    ..
+                },
+                ..
+            })
+        ));
+        assert!(bad_payload_runtime.admission().is_ready());
     }
 
     fn accepted(id: &str) -> server_frame::Body {
@@ -627,6 +984,123 @@ mod tests {
                 value: id.to_owned(),
             }),
         })
+    }
+
+    #[test]
+    fn runtime_stream_overflow_emits_resource_exhausted_and_keeps_generation_ready() {
+        let mut base = runtime();
+        make_ready(&mut base);
+        let mut runtime =
+            ConnectRuntime::with_stream_buffer_limits(base.admission().clone(), 2, 1).unwrap();
+        let id = InvocationId::new("inv-1").unwrap();
+        runtime
+            .register_dispatched_invocation(id.clone(), "lookup", InvocationOutputMode::Events)
+            .unwrap();
+        let update = runtime
+            .process_server_frame(server(event(1, true), "event-over-limit"))
+            .unwrap();
+        assert!(
+            matches!(
+                update,
+                ConnectRuntimeUpdate::Invocation(InvocationUpdate::Terminal {
+                    outcome: crate::TerminalOutcome {
+                        outcome: crate::OutcomeKind::Failed,
+                        cause: Some(crate::CauseCategory::ResourceExhausted),
+                        execution: crate::ExecutionKnowledge::PossiblyStarted,
+                        ..
+                    },
+                    disposition: TerminalDisposition::Applied,
+                    ..
+                })
+            ),
+            "unexpected overflow result: {update:?}"
+        );
+        assert_eq!(runtime.buffered_event_count(&id), Some(0));
+        assert_eq!(runtime.buffered_event_bytes(&id), Some(0));
+        assert!(runtime.admission().is_ready());
+        assert_eq!(
+            ConnectRuntime::with_stream_buffer_limits(base.admission().clone(), 0, 1).unwrap_err(),
+            crate::StreamBufferError::ZeroLimit
+        );
+    }
+
+    #[test]
+    fn timed_invocation_deadline_and_stream_overflow_map_to_terminal() {
+        use std::time::{Duration, Instant};
+
+        let mut runtime = runtime();
+        make_ready(&mut runtime);
+        let id = InvocationId::new("inv-timed").unwrap();
+        let deadline = Instant::now() + Duration::from_secs(2);
+        runtime
+            .register_dispatched_invocation_with_timing(
+                id.clone(),
+                "lookup",
+                InvocationOutputMode::Events,
+                crate::InvocationTiming::new(Some(deadline), Duration::from_secs(1)),
+            )
+            .unwrap();
+        assert_eq!(
+            runtime.observe_invocation_deadline(&id, deadline),
+            Ok(InvocationUpdate::LifecycleAction {
+                invocation_id: id.clone(),
+                action: crate::InvocationAction::CancelPending {
+                    grace_deadline: deadline + Duration::from_secs(1),
+                },
+            })
+        );
+        assert!(matches!(
+            runtime.observe_invocation_cancel_grace(&id, deadline + Duration::from_secs(1)),
+            Ok(InvocationUpdate::Terminal {
+                outcome: crate::TerminalOutcome {
+                    outcome: crate::OutcomeKind::Unknown,
+                    cause: Some(crate::CauseCategory::Deadline),
+                    execution: crate::ExecutionKnowledge::PossiblyStarted,
+                    ..
+                },
+                disposition: TerminalDisposition::Applied,
+                ..
+            })
+        ));
+        let lifecycle = runtime.invocation_lifecycle(&id).unwrap();
+        assert_eq!(
+            lifecycle.terminal().unwrap().outcome,
+            crate::OutcomeKind::Unknown
+        );
+        assert_eq!(
+            lifecycle.terminal().unwrap().cause,
+            Some(crate::CauseCategory::Deadline)
+        );
+
+        let overflow_id = InvocationId::new("inv-overflow").unwrap();
+        runtime
+            .register_dispatched_invocation(
+                overflow_id.clone(),
+                "lookup",
+                InvocationOutputMode::Events,
+            )
+            .unwrap();
+        let update = runtime
+            .fail_invocation_stream_overflow(&overflow_id)
+            .unwrap();
+        assert!(matches!(
+            update,
+            InvocationUpdate::Terminal {
+                outcome: crate::TerminalOutcome {
+                    outcome: crate::OutcomeKind::Failed,
+                    cause: Some(crate::CauseCategory::ResourceExhausted),
+                    execution: crate::ExecutionKnowledge::PossiblyStarted,
+                    ..
+                },
+                disposition: TerminalDisposition::Applied,
+                ..
+            }
+        ));
+        assert!(runtime.admission().is_ready());
+        assert!(matches!(
+            runtime.fail_invocation_stream_overflow(&overflow_id),
+            Ok(InvocationUpdate::Diagnostic(_))
+        ));
     }
 
     #[test]
@@ -691,7 +1165,7 @@ mod tests {
     }
 
     #[test]
-    fn duplicate_or_non_increasing_sequence_closes_generation() {
+    fn invocation_scoped_protocol_errors_terminalize_without_closing_generation() {
         let mut runtime = runtime();
         make_ready(&mut runtime);
         runtime
@@ -704,11 +1178,73 @@ mod tests {
         let _ = runtime
             .process_server_frame(server(event(4, true), "event-1"))
             .unwrap();
+        let update = runtime
+            .process_server_frame(server(event(4, true), "event-duplicate"))
+            .unwrap();
+        assert!(matches!(
+            update,
+            ConnectRuntimeUpdate::Invocation(InvocationUpdate::Terminal {
+                outcome: crate::TerminalOutcome {
+                    outcome: crate::OutcomeKind::Failed,
+                    cause: Some(crate::CauseCategory::ProtocolError),
+                    execution: crate::ExecutionKnowledge::PossiblyStarted,
+                    ..
+                },
+                disposition: TerminalDisposition::Applied,
+                ..
+            })
+        ));
+        assert!(runtime.admission().is_ready());
         assert_eq!(
-            runtime.process_server_frame(server(event(4, true), "event-duplicate")),
-            Err(RuntimeFrameError::InvalidEventSequence)
+            runtime.buffered_event_count(&InvocationId::new("inv-1").unwrap()),
+            Some(1)
+        );
+    }
+
+    #[test]
+    fn malformed_invocation_correlation_id_fails_generation_gate() {
+        let mut runtime = runtime();
+        make_ready(&mut runtime);
+        let malformed = server_frame::Body::Accepted(wire::Accepted {
+            invocation_id: None,
+        });
+        assert_eq!(
+            runtime.process_server_frame(server(malformed, "accepted-without-id")),
+            Err(RuntimeFrameError::InvalidInvocationId)
         );
         assert!(!runtime.admission().is_ready());
+    }
+
+    #[test]
+    fn invalid_terminal_semantics_is_invocation_scoped() {
+        let mut runtime = runtime();
+        make_ready(&mut runtime);
+        let id = InvocationId::new("inv-1").unwrap();
+        runtime
+            .register_dispatched_invocation(id.clone(), "lookup", InvocationOutputMode::Events)
+            .unwrap();
+        let invalid = server_frame::Body::Terminal(wire::Terminal {
+            invocation_id: Some(wire::Id {
+                value: "inv-1".to_owned(),
+            }),
+            outcome: Some(wire::TerminalOutcome {
+                outcome: wire::OutcomeKind::OutcomeUnspecified as i32,
+                cause: wire::CauseCategory::CauseUnspecified as i32,
+                execution: wire::ExecutionKnowledge::PossiblyStarted as i32,
+                result: None,
+                safe_message: String::new(),
+                diagnostic_id: String::new(),
+                retry_hint: false,
+                target_code_namespace: String::new(),
+                target_code: String::new(),
+            }),
+        });
+        assert_eq!(
+            runtime.process_server_frame(server(invalid, "terminal-invalid")),
+            Err(RuntimeFrameError::InvalidTerminalSemantics)
+        );
+        assert!(runtime.admission().is_ready());
+        assert_eq!(runtime.invocation_lifecycle(&id).unwrap().terminal(), None);
     }
 
     #[test]
@@ -722,6 +1258,10 @@ mod tests {
         let _ = runtime
             .process_server_frame(server(event(1, true), "event-1"))
             .unwrap();
+        assert!(matches!(
+            runtime.pop_buffered_event(&id),
+            Some(InvocationUpdate::OperationEvent { .. })
+        ));
         let terminal = || {
             server_frame::Body::Terminal(wire::Terminal {
                 invocation_id: Some(wire::Id {

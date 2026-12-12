@@ -281,7 +281,10 @@ pub use outcome::WireMappingError;
 
 mod invocation;
 pub use invocation::{
-    InvocationLifecycle, InvocationStage, InvocationTransitionError, TerminalDisposition,
+    BoundedEventBuffer, BufferedEvent, CancellationReason, DEFAULT_CANCELLATION_GRACE,
+    DEFAULT_STREAM_BUFFER_BYTES, DEFAULT_STREAM_BUFFER_EVENTS, InvocationAction,
+    InvocationLifecycle, InvocationStage, InvocationTiming, InvocationTransitionError,
+    StreamBufferError, TerminalDisposition,
 };
 
 mod version;
