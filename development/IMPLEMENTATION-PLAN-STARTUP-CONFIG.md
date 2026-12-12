@@ -22,11 +22,9 @@
 
 ## Следующие шаги
 
-1. Разобрать и закрыть вопросы из `development/STARTUP-CONFIG-SCHEMA-QUESTIONS.md` с опорой на нормативную спецификацию; документировать решения там, где они меняют контракт.
-2. Согласовать production types/schema и связь с core descriptor/handshake, generation ID, credential-reference validation и admission order до side effects.
-3. Учесть аудит в `development/IMPLEMENTATION-PLAN-STARTUP-CONFIG-AUDIT.md`: source provenance доступен не для каждой успешной модели/каждой mapped env variable; path inputs из default/env сейчас ограничены API; parse error path coarse-grained. Это API seam gaps, а не доказанные нарушения спецификации.
-4. Добавить только тесты к утверждённому контракту; подключать filesystem/env/process adapters отдельными слоями с явными границами и тестами.
-5. Включить module startup/readiness, generation publish/drain и remote trust только в рамках соответствующих спецификационных правил; текущий crate не реализует эти side effects.
+Детальный активный work plan — `development/IMPLEMENTATION-PLAN-CONFIGURATION-STARTUP.md`; requirements/API/gap matrix — `development/CONFIGURATION-STARTUP-REQUIREMENTS-MATRIX.md`. Он разделяет работу над уже определённой семантикой config/generation/startup admission и решения, необходимые для утверждения production file format/API. До согласования открытых пунктов из `development/STARTUP-CONFIG-SCHEMA-QUESTIONS.md` не превращать текущие JSON fixtures или ограниченный typed seam в нормативный контракт.
+
+В частности, provenance для успешных значений, path inputs из default/env, точность parse error paths, field schema и endpoint/process/TLS/secret-provider policy сначала оценивать как API design questions, а не как доказанные нарушения спецификации. Snapshot уже экспортирует read-only getters/provenance; typed descriptor policy и per-module `ConnectAdmission` factory добавлены. Post-handshake identity/capability/route-capability проверки есть; immutable `ServingStartup` связывает caller-supplied config-generation ID с snapshot и полным набором Ready module generations. Operation/schema compatibility требует descriptor metadata; `PinnedExecution` lifetime/value seam и generic adapter-based `start_serving` orchestration и route-specific invocation pinning/schema admission добавлены; runtime dispatch gate и реальные process/transport adapters остаются незавершёнными. fmt, профильные/workspace tests, Clippy и diff gates после последних изменений прошли (config 25, core 61, один ignored corpus test). Operation input/output schema presence валидируется до bundle publication; version/media compatibility не объявляется. Новые тесты подтверждают только уже утверждённые требования. Filesystem/env/process adapters, generation publication/reload, remote trust и secret resolution подключать отдельными слоями с явными границами; текущий crate сам эти side effects не выполняет.
 
 ## Не входит в текущий crate
 

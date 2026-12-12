@@ -328,6 +328,7 @@ pub fn handshake_ack_from_wire(
 pub struct AdmittedGeneration {
     handshake: ValidatedHandshake,
     schemas: GenerationSchemas,
+    ready_generation: Option<GenerationId>,
 }
 
 impl AdmittedGeneration {
@@ -339,16 +340,24 @@ impl AdmittedGeneration {
         &self.schemas
     }
 
-    pub fn accept_ready(&self, generation_id: &GenerationId) -> Result<(), ReadyError> {
+    pub fn accept_ready(&mut self, generation_id: &GenerationId) -> Result<(), ReadyError> {
         self.handshake
-            .accept_ready_with_schemas(generation_id, &self.schemas)
+            .accept_ready_with_schemas(generation_id, &self.schemas)?;
+        self.ready_generation = Some(generation_id.clone());
+        Ok(())
     }
 
-    pub fn accept_ready_wire(&self, ready: wire::Ready) -> Result<(), ReadyError> {
+    pub fn accept_ready_wire(&mut self, ready: wire::Ready) -> Result<(), ReadyError> {
         let generation = ready.generation_id.ok_or(ReadyError::MissingGeneration)?;
         let generation_id =
             GenerationId::new(generation.value).map_err(|_| ReadyError::InvalidGeneration)?;
         self.accept_ready(&generation_id)
+    }
+
+    pub fn is_ready(&self) -> bool {
+        self.ready_generation
+            .as_ref()
+            .is_some_and(|generation| generation == self.handshake.generation_id())
     }
 }
 
@@ -362,7 +371,11 @@ pub fn admit_wire_handshake(
     let handshake = crate::validate_handshake(supported_protocols, descriptor_policy, ack)
         .map_err(SchemaAdmissionError::Handshake)?;
     let schemas = handshake.admit_schemas(documents, limits)?;
-    Ok(AdmittedGeneration { handshake, schemas })
+    Ok(AdmittedGeneration {
+        handshake,
+        schemas,
+        ready_generation: None,
+    })
 }
 
 #[derive(Clone, Debug, Eq, PartialEq)]
@@ -513,7 +526,7 @@ impl ConnectAdmission {
     }
 
     pub fn accept_ready(&mut self, ready: wire::Ready) -> Result<(), ConnectAdmissionError> {
-        let validation = match &self.state {
+        let validation = match &mut self.state {
             ConnectAdmissionState::AwaitingReady(admitted) => admitted
                 .accept_ready_wire(ready)
                 .map_err(ConnectAdmissionError::Ready),
@@ -596,6 +609,7 @@ impl ConnectAdmission {
                     self.state = ConnectAdmissionState::AwaitingReady(AdmittedGeneration {
                         handshake,
                         schemas,
+                        ready_generation: None,
                     });
                     Ok(())
                 }
@@ -725,6 +739,15 @@ impl ConnectAdmission {
             ConnectAdmissionState::AwaitingReady(admitted)
             | ConnectAdmissionState::Ready(admitted) => Some(admitted),
             ConnectAdmissionState::AwaitingAck | ConnectAdmissionState::Failed => None,
+        }
+    }
+
+    pub fn ready_generation(&self) -> Option<&AdmittedGeneration> {
+        match &self.state {
+            ConnectAdmissionState::Ready(admitted) => Some(admitted),
+            ConnectAdmissionState::AwaitingAck
+            | ConnectAdmissionState::AwaitingReady(_)
+            | ConnectAdmissionState::Failed => None,
         }
     }
 }
@@ -1463,7 +1486,7 @@ mod tests {
 
     #[test]
     fn ready_wire_requires_valid_matching_generation() {
-        let admitted = admitted_generation_fixture();
+        let mut admitted = admitted_generation_fixture();
         let ready = |generation: Option<&str>| router_protocol::v1::Ready {
             generation_id: generation.map(|value| router_protocol::v1::Id {
                 value: value.to_owned(),
@@ -1481,10 +1504,12 @@ mod tests {
             admitted.accept_ready_wire(ready(Some("generation-2"))),
             Err(ReadyError::WrongGeneration)
         );
+        assert!(!admitted.is_ready());
         assert_eq!(
             admitted.accept_ready_wire(ready(Some("generation-1"))),
             Ok(())
         );
+        assert!(admitted.is_ready());
     }
 
     fn admitted_generation_fixture() -> super::AdmittedGeneration {
@@ -1655,7 +1680,7 @@ mod tests {
             supported_extensions: Default::default(),
             required_extensions: Default::default(),
         };
-        let admitted = super::admit_wire_handshake(
+        let mut admitted = super::admit_wire_handshake(
             wire_ack,
             crate::ProtocolVersionRange {
                 major: 1,
@@ -1670,10 +1695,9 @@ mod tests {
             admitted.handshake().generation_id().as_str(),
             "generation-1"
         );
-        assert_eq!(
-            admitted.accept_ready(admitted.handshake().generation_id()),
-            Ok(())
-        );
+        let generation_id = admitted.handshake().generation_id().clone();
+        assert_eq!(admitted.accept_ready(&generation_id), Ok(()));
+        assert!(admitted.is_ready());
         assert_eq!(
             admitted
                 .schemas()

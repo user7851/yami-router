@@ -1,4 +1,5 @@
 use startup_config::*;
+use std::collections::BTreeMap;
 use std::path::PathBuf;
 
 fn local_module(id: &str, program: &str) -> ModuleDefinition {
@@ -39,6 +40,133 @@ fn file_source(path: &str) -> RawSource {
     }
 }
 
+#[derive(Default)]
+struct FakeStartupAdapter {
+    calls: Vec<String>,
+    fail_module: Option<String>,
+    wrong_identity_module: Option<String>,
+    fail_cleanup_module: Option<String>,
+}
+
+impl StartupAdapter for FakeStartupAdapter {
+    type Error = &'static str;
+
+    fn preflight(&mut self, _snapshot: &ValidatedSnapshot) -> Result<(), Self::Error> {
+        self.calls.push("preflight".into());
+        Ok(())
+    }
+
+    fn start_and_admit(
+        &mut self,
+        module: &EffectiveModule,
+        _policy: router_core::DescriptorPolicy,
+        _schema_limits: router_json_schema::Limits,
+    ) -> Result<router_core::AdmittedGeneration, Self::Error> {
+        self.calls.push(format!("start:{}", module.definition.id));
+        if self.fail_module.as_deref() == Some(&module.definition.id) {
+            return Err("fake module failure");
+        }
+        let admitted_id = if self.wrong_identity_module.as_deref() == Some(&module.definition.id) {
+            "other-module"
+        } else {
+            &module.definition.id
+        };
+        fake_ready_generation(admitted_id)
+    }
+
+    fn cleanup(&mut self, module_id: &str) -> Result<(), Self::Error> {
+        self.calls.push(format!("cleanup:{module_id}"));
+        if self.fail_cleanup_module.as_deref() == Some(module_id) {
+            Err("fake cleanup failure")
+        } else {
+            Ok(())
+        }
+    }
+}
+
+fn fake_ready_generation(module_id: &str) -> Result<router_core::AdmittedGeneration, &'static str> {
+    const SCHEMA: &[u8] = br#"{"$schema":"https://json-schema.org/draft/2020-12/schema","type":"object","properties":{"name":{"type":"string"}},"required":["name"],"additionalProperties":false}"#;
+    let compiled = router_json_schema::CompiledSchema::compile(
+        "profile",
+        SCHEMA,
+        &router_json_schema::Limits::default(),
+    )
+    .map_err(|_| "schema compilation failed")?;
+    let document = || router_protocol::v1::SchemaDocument {
+        utf8_json: SCHEMA.to_vec(),
+        schema_id: "profile".into(),
+        schema_profile: router_json_schema::PROFILE_ID.into(),
+        canonical_schema_digest: Some(router_protocol::v1::Digest {
+            algorithm: "sha-256".into(),
+            value: compiled.digest.to_vec(),
+        }),
+    };
+    let operation_id = if module_id == "source" {
+        "begin"
+    } else {
+        "run"
+    };
+    let ack = router_protocol::v1::HandshakeAck {
+        selected_protocol: Some(router_protocol::v1::ProtocolVersion { major: 1, minor: 0 }),
+        descriptor: Some(router_protocol::v1::CapabilityDescriptor {
+            module_id: module_id.into(),
+            implementation_name: "fake".into(),
+            implementation_version: "1".into(),
+            capabilities: vec![router_protocol::v1::Capability {
+                capability_id: "tools".into(),
+                semantic_version: "1.0".into(),
+            }],
+            operations: vec![router_protocol::v1::OperationDescriptor {
+                operation_id: operation_id.into(),
+                semantic_version: "1.0".into(),
+                input_schema: Some(document()),
+                output_schema: Some(document()),
+                output_modes: vec!["unary".into()],
+                idempotent: false,
+                supports_cancel: false,
+                max_concurrency: 1,
+                media: vec![],
+            }],
+            extensions: vec![],
+            max_concurrency: 1,
+        }),
+        generation_id: Some(router_protocol::v1::Id {
+            value: format!("generation-{module_id}"),
+        }),
+        selected_extensions: vec![],
+    };
+    let policy = router_core::DescriptorPolicy {
+        configured_module_id: module_id.into(),
+        allowed_capabilities: ["tools".into()].into_iter().collect(),
+        required_capabilities: Default::default(),
+        supported_extensions: Default::default(),
+        required_extensions: Default::default(),
+    };
+    let mut admission = router_core::ConnectAdmission::new(
+        router_core::ProtocolVersionRange {
+            major: 1,
+            min_minor: 0,
+            max_minor: 0,
+        },
+        policy,
+        router_json_schema::Limits::default(),
+    );
+    admission
+        .accept_handshake_ack(ack)
+        .map_err(|_| "fake handshake failed")?;
+    admission
+        .accept_ready(router_protocol::v1::Ready {
+            generation_id: Some(router_protocol::v1::Id {
+                value: format!("generation-{module_id}"),
+            }),
+        })
+        .map_err(|_| "fake Ready failed")?;
+    admission
+        .ready_generation()
+        .cloned()
+        .ok_or("fake generation not Ready")
+}
+
 fn resolve(
     files: Vec<RawSource>,
     cli: CliOverrides,
@@ -65,6 +193,321 @@ fn machine_readable_accepted_fixture_is_valid() {
     .unwrap();
     let snapshot = resolve(vec![source], CliOverrides::default(), vec![]).unwrap();
     assert!(snapshot.config().modules().contains_key("remote-worker"));
+    assert!(snapshot.module("remote-worker").is_some());
+    assert_eq!(snapshot.limits(), snapshot.config().limits());
+    let schema_limits = snapshot.schema_limits().unwrap();
+    assert_eq!(
+        schema_limits.schema_bytes,
+        snapshot.limits().schema_descriptor_bytes as usize
+    );
+    assert_eq!(
+        schema_limits.payload_bytes,
+        snapshot.limits().schema_payload_bytes as usize
+    );
+    assert_eq!(
+        schema_limits.schema_depth,
+        snapshot.limits().schema_nesting_depth as usize
+    );
+    assert_eq!(
+        schema_limits.payload_depth,
+        snapshot.limits().schema_nesting_depth as usize
+    );
+    assert_eq!(
+        schema_limits.deadline,
+        std::time::Duration::from_millis(snapshot.limits().schema_validation_budget_ms)
+    );
+    assert_eq!(
+        snapshot.limits_source().kind,
+        SourceKind::BuiltIn,
+        "omitted limits retain built-in defaults"
+    );
+}
+
+#[test]
+fn snapshot_descriptor_policy_admits_only_configured_target_capabilities() {
+    let mut source = file_source("/cfg/router.json");
+    if let ModuleChange::Add(target) = &mut source.config.modules[1] {
+        target.allowed_capabilities.insert("events".into());
+    }
+    let snapshot = resolve(vec![source], CliOverrides::default(), vec![]).unwrap();
+    let policy = snapshot.descriptor_policy("target").unwrap();
+    assert_eq!(policy.configured_module_id, "target");
+    assert!(policy.allowed_capabilities.contains("tools"));
+    assert!(policy.required_capabilities.contains("tools"));
+    assert!(snapshot.descriptor_policy("missing").is_none());
+    let supported = router_core::ProtocolVersionRange {
+        major: 1,
+        min_minor: 0,
+        max_minor: 4,
+    };
+    assert!(snapshot
+        .connect_admission("missing", supported)
+        .unwrap()
+        .is_none());
+    let admission = snapshot
+        .connect_admission("target", supported)
+        .unwrap()
+        .unwrap();
+    assert!(!admission.is_ready());
+    let descriptor = router_core::ModuleDescriptor {
+        module_id: "target".into(),
+        capabilities: vec!["tools".into(), "admin".into()],
+        extensions: vec![],
+    };
+    let accepted = policy.validate(&descriptor).unwrap();
+    assert_eq!(accepted.module_id(), "target");
+    assert!(accepted.capabilities().contains("tools"));
+    assert!(!accepted.capabilities().contains("admin"));
+    snapshot.validate_admitted_descriptor(&accepted).unwrap();
+
+    let missing_required = router_core::ModuleDescriptor {
+        capabilities: vec![],
+        ..descriptor
+    };
+    assert_eq!(
+        policy.validate(&missing_required),
+        Err(router_core::DescriptorValidationError::MissingRequiredCapability)
+    );
+    let missing_route_capability = router_core::DescriptorPolicy {
+        configured_module_id: "target".into(),
+        allowed_capabilities: ["events".into()].into_iter().collect(),
+        required_capabilities: Default::default(),
+        supported_extensions: Default::default(),
+        required_extensions: Default::default(),
+    }
+    .validate(&router_core::ModuleDescriptor {
+        module_id: "target".into(),
+        capabilities: vec!["events".into()],
+        extensions: vec![],
+    })
+    .unwrap();
+    assert_eq!(
+        snapshot
+            .validate_admitted_descriptor(&missing_route_capability)
+            .unwrap_err()
+            .field_path,
+        "routes.route.target_capability"
+    );
+    let error = snapshot
+        .admit_startup(
+            ConfigGenerationId::new("config-17").unwrap(),
+            BTreeMap::new(),
+        )
+        .unwrap_err();
+    assert_eq!(error.field_path, "modules.source");
+}
+
+#[test]
+fn startup_bundle_keeps_config_generation_identity_separate_and_immutable() {
+    let mut source = file_source("/cfg/router.json");
+    source.config.modules.clear();
+    source.config.routes.clear();
+    let snapshot = resolve(vec![source], CliOverrides::default(), vec![]).unwrap();
+    let config_generation_id = ConfigGenerationId::new("config-17").unwrap();
+    let startup = snapshot
+        .admit_startup(config_generation_id.clone(), BTreeMap::new())
+        .unwrap();
+    assert_eq!(startup.config_generation_id(), &config_generation_id);
+    assert!(startup.modules().is_empty());
+    assert!(startup.module("missing").is_none());
+    assert_eq!(startup.snapshot(), &snapshot);
+    let execution = startup.pin_invocation(router_core::InvocationId::new("invoke-1").unwrap());
+    assert_eq!(execution.invocation_id().as_str(), "invoke-1");
+    assert_eq!(execution.config_generation_id(), &config_generation_id);
+    assert_eq!(execution.snapshot(), &snapshot);
+    assert!(execution.module("missing").is_none());
+}
+
+#[test]
+fn startup_adapter_orders_preflight_before_modules_and_returns_pinned_bundle() {
+    let source = file_source("/cfg/router.json");
+    let snapshot = resolve(vec![source], CliOverrides::default(), vec![]).unwrap();
+    let mut adapter = FakeStartupAdapter::default();
+    let startup = start_serving(
+        &snapshot,
+        ConfigGenerationId::new("config-18").unwrap(),
+        &mut adapter,
+    )
+    .unwrap();
+    assert_eq!(adapter.calls, ["preflight", "start:source", "start:target"]);
+    assert_eq!(startup.modules().len(), 2);
+    assert_eq!(startup.module("target").unwrap().module_id(), "target");
+    assert_eq!(
+        startup.module("target").unwrap().config_generation_id(),
+        startup.config_generation_id()
+    );
+    let execution = startup.pin_invocation(router_core::InvocationId::new("invoke-2").unwrap());
+    assert_eq!(
+        execution
+            .module("target")
+            .unwrap()
+            .admitted()
+            .handshake()
+            .generation_id()
+            .as_str(),
+        "generation-target"
+    );
+    let invocation = startup
+        .admit_invocation(
+            router_core::InvocationId::new("invoke-route").unwrap(),
+            "route",
+        )
+        .unwrap();
+    assert_eq!(
+        invocation.execution().config_generation_id(),
+        startup.config_generation_id()
+    );
+    assert_eq!(
+        invocation.execution().invocation_id().as_str(),
+        "invoke-route"
+    );
+    assert_eq!(invocation.route_id(), "route");
+    assert_eq!(invocation.target_module(), "target");
+    assert_eq!(invocation.target_operation(), "run");
+    assert_eq!(
+        invocation
+            .target_generation()
+            .admitted()
+            .handshake()
+            .generation_id()
+            .as_str(),
+        "generation-target"
+    );
+    assert!(matches!(
+        startup.admit_invocation(
+            router_core::InvocationId::new("invoke-missing").unwrap(),
+            "missing-route"
+        ),
+        Err(InvocationAdmissionError::UnknownRoute { route_id }) if route_id == "missing-route"
+    ));
+}
+
+#[test]
+fn startup_publication_failure_cleans_all_modules_and_reports_cleanup_failure_safely() {
+    let source = file_source("/cfg/router.json");
+    let snapshot = resolve(vec![source], CliOverrides::default(), vec![]).unwrap();
+    let mut adapter = FakeStartupAdapter {
+        wrong_identity_module: Some("target".into()),
+        fail_cleanup_module: Some("source".into()),
+        ..FakeStartupAdapter::default()
+    };
+    let error = start_serving(
+        &snapshot,
+        ConfigGenerationId::new("config-publication-failure").unwrap(),
+        &mut adapter,
+    )
+    .unwrap_err();
+    assert_eq!(error.stage, StartupStage::Publication);
+    assert!(error.module_id.is_none());
+    assert_eq!(error.message, "startup publication validation failed");
+    assert_eq!(
+        error.cleanup_failures,
+        [("source".into(), "cleanup failed".into())]
+    );
+    assert_eq!(
+        adapter.calls,
+        [
+            "preflight",
+            "start:source",
+            "start:target",
+            "cleanup:target",
+            "cleanup:source"
+        ]
+    );
+}
+
+#[test]
+fn startup_publication_rejects_unadvertised_route_operation() {
+    let mut source = file_source("/cfg/router.json");
+    if let RouteChange::Add(route) = &mut source.config.routes[0] {
+        route.target_operation = "missing-operation".into();
+    }
+    let snapshot = resolve(vec![source], CliOverrides::default(), vec![]).unwrap();
+    let mut adapter = FakeStartupAdapter::default();
+    let error = start_serving(
+        &snapshot,
+        ConfigGenerationId::new("config-operation-check").unwrap(),
+        &mut adapter,
+    )
+    .unwrap_err();
+    assert_eq!(error.stage, StartupStage::Publication);
+    assert_eq!(
+        adapter.calls,
+        [
+            "preflight",
+            "start:source",
+            "start:target",
+            "cleanup:target",
+            "cleanup:source"
+        ]
+    );
+}
+
+#[test]
+fn startup_adapter_cleans_up_after_partial_start_failure() {
+    let source = file_source("/cfg/router.json");
+    let snapshot = resolve(vec![source], CliOverrides::default(), vec![]).unwrap();
+    let mut adapter = FakeStartupAdapter {
+        fail_module: Some("target".into()),
+        ..FakeStartupAdapter::default()
+    };
+    let error = start_serving(
+        &snapshot,
+        ConfigGenerationId::new("config-19").unwrap(),
+        &mut adapter,
+    )
+    .unwrap_err();
+    assert_eq!(error.stage, StartupStage::ModuleAdmission);
+    assert_eq!(error.module_id.as_deref(), Some("target"));
+    assert!(error.cleanup_failures.is_empty());
+    assert_eq!(
+        adapter.calls,
+        [
+            "preflight",
+            "start:source",
+            "start:target",
+            "cleanup:target",
+            "cleanup:source"
+        ]
+    );
+}
+
+#[test]
+fn startup_preflight_failure_has_no_module_side_effects() {
+    struct RejectPreflight;
+    impl StartupAdapter for RejectPreflight {
+        type Error = &'static str;
+        fn preflight(&mut self, _: &ValidatedSnapshot) -> Result<(), Self::Error> {
+            Err("ignored details")
+        }
+        fn start_and_admit(
+            &mut self,
+            _: &EffectiveModule,
+            _: router_core::DescriptorPolicy,
+            _: router_json_schema::Limits,
+        ) -> Result<router_core::AdmittedGeneration, Self::Error> {
+            panic!("module side effect must not run after preflight failure")
+        }
+        fn cleanup(&mut self, _: &str) -> Result<(), Self::Error> {
+            panic!("no module was started")
+        }
+    }
+    let snapshot = resolve(
+        vec![file_source("/cfg/router.json")],
+        CliOverrides::default(),
+        vec![],
+    )
+    .unwrap();
+    let error = start_serving(
+        &snapshot,
+        ConfigGenerationId::new("config-20").unwrap(),
+        &mut RejectPreflight,
+    )
+    .unwrap_err();
+    assert_eq!(error.stage, StartupStage::Preflight);
+    assert!(error.module_id.is_none());
+    assert_eq!(error.message, "startup preflight failed");
+    assert!(error.cleanup_failures.is_empty());
 }
 
 #[test]
@@ -454,6 +897,16 @@ fn provenance_tracks_each_file_and_final_cli_environment_values() {
         Some(PathBuf::from("/two/override.json"))
     );
     assert_eq!(snapshot.config().model().unwrap().model_id, "env-model");
+    assert_eq!(
+        snapshot.model_source().unwrap().kind,
+        SourceKind::Environment
+    );
+    assert_eq!(snapshot.model_source().unwrap().name, "mapped environment");
+    assert_eq!(snapshot.limits_source().kind, SourceKind::File);
+    assert_eq!(
+        snapshot.limits_source().owner_file,
+        Some(PathBuf::from("/one/config.json"))
+    );
     let error = resolve_startup(
         vec![RawSource {
             provenance: SourceProvenance::file("model", "/one/model.json"),

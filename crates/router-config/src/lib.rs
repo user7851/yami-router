@@ -1,6 +1,10 @@
 use serde::Deserialize;
 use std::collections::{BTreeMap, BTreeSet};
 use std::path::{Component, Path, PathBuf};
+use std::sync::Arc;
+use std::time::Duration;
+
+pub use router_core::OpaqueId as ConfigGenerationId;
 
 #[derive(Clone, Debug, Eq, PartialEq)]
 pub enum ConfigErrorCategory {
@@ -415,17 +419,564 @@ impl EffectiveConfig {
     pub fn model(&self) -> Option<&ModelSettings> {
         self.model.as_ref().map(|(model, _)| model)
     }
+    pub fn model_source(&self) -> Option<&SourceProvenance> {
+        self.model.as_ref().map(|(_, source)| source)
+    }
     pub fn limits(&self) -> &Limits {
         &self.limits
+    }
+    pub fn limits_source(&self) -> &SourceProvenance {
+        &self.limit_source
+    }
+
+    pub fn schema_limits(&self) -> Result<router_json_schema::Limits, ConfigError> {
+        let to_usize = |value: u64, field: &str| {
+            usize::try_from(value).map_err(|_| {
+                error(
+                    ConfigErrorCategory::LimitExceeded,
+                    &self.limit_source,
+                    field,
+                    "configured schema limit is not representable on this platform",
+                )
+            })
+        };
+        let payload_bytes = to_usize(
+            self.limits.schema_payload_bytes,
+            "limits.schema_payload_bytes",
+        )?;
+        let schema_bytes = to_usize(
+            self.limits.schema_descriptor_bytes,
+            "limits.schema_descriptor_bytes",
+        )?;
+        let schema_depth = to_usize(
+            self.limits.schema_nesting_depth,
+            "limits.schema_nesting_depth",
+        )?;
+        let payload_depth = schema_depth;
+        let mut limits = router_json_schema::Limits {
+            schema_bytes,
+            payload_bytes,
+            schema_depth,
+            payload_depth,
+            ..router_json_schema::Limits::default()
+        };
+        limits.deadline = Duration::from_millis(self.limits.schema_validation_budget_ms);
+        Ok(limits)
+    }
+
+    pub fn descriptor_policy(&self, module_id: &str) -> Option<router_core::DescriptorPolicy> {
+        let module = self.modules.get(module_id)?;
+        let required_capabilities = self
+            .routes
+            .values()
+            .filter(|route| route.definition.target_module == module_id)
+            .map(|route| route.definition.target_capability.clone())
+            .collect();
+        Some(router_core::DescriptorPolicy {
+            configured_module_id: module_id.to_owned(),
+            allowed_capabilities: module.definition.allowed_capabilities.clone(),
+            required_capabilities,
+            supported_extensions: BTreeMap::new(),
+            required_extensions: BTreeMap::new(),
+        })
+    }
+
+    pub fn validate_admitted_descriptor(
+        &self,
+        descriptor: &router_core::AcceptedDescriptor,
+    ) -> Result<(), ConfigError> {
+        let module_id = descriptor.module_id();
+        let Some(module) = self.modules.get(module_id) else {
+            return Err(error(
+                ConfigErrorCategory::InvalidReference,
+                &SourceProvenance::builtin(),
+                format!("modules.{module_id}"),
+                "admitted descriptor has no matching configured module",
+            ));
+        };
+        if !descriptor
+            .capabilities()
+            .is_subset(&module.definition.allowed_capabilities)
+        {
+            return Err(error(
+                ConfigErrorCategory::InvalidReference,
+                &module.source,
+                format!("modules.{module_id}.allowed_capabilities"),
+                "admitted descriptor contains a capability outside the configured allowlist",
+            ));
+        }
+        for (route_id, route) in &self.routes {
+            let definition = &route.definition;
+            if definition.target_module == module_id
+                && !descriptor
+                    .capabilities()
+                    .contains(&definition.target_capability)
+            {
+                return Err(error(
+                    ConfigErrorCategory::InvalidReference,
+                    &route.source,
+                    format!("routes.{route_id}.target_capability"),
+                    "admitted descriptor does not provide the configured route capability",
+                ));
+            }
+        }
+        Ok(())
     }
 }
 
 #[derive(Clone, Debug, Eq, PartialEq)]
 pub struct ValidatedSnapshot(EffectiveConfig);
 
+#[derive(Clone, Debug)]
+pub struct ServingStartup {
+    config_generation_id: ConfigGenerationId,
+    snapshot: Arc<ValidatedSnapshot>,
+    modules: BTreeMap<String, PinnedModuleGeneration>,
+}
+
+#[derive(Clone, Debug)]
+pub struct PinnedModuleGeneration {
+    config_generation_id: ConfigGenerationId,
+    module_id: String,
+    generation: Arc<router_core::AdmittedGeneration>,
+}
+
+impl PinnedModuleGeneration {
+    pub fn config_generation_id(&self) -> &ConfigGenerationId {
+        &self.config_generation_id
+    }
+
+    pub fn module_id(&self) -> &str {
+        &self.module_id
+    }
+
+    pub fn admitted(&self) -> &router_core::AdmittedGeneration {
+        &self.generation
+    }
+}
+
+impl ServingStartup {
+    pub fn config_generation_id(&self) -> &ConfigGenerationId {
+        &self.config_generation_id
+    }
+
+    pub fn snapshot(&self) -> &ValidatedSnapshot {
+        &self.snapshot
+    }
+
+    pub fn modules(&self) -> &BTreeMap<String, PinnedModuleGeneration> {
+        &self.modules
+    }
+
+    pub fn module(&self, module_id: &str) -> Option<&PinnedModuleGeneration> {
+        self.modules.get(module_id)
+    }
+
+    pub fn pin_invocation(&self, invocation_id: router_core::InvocationId) -> PinnedExecution {
+        PinnedExecution {
+            invocation_id,
+            config_generation_id: self.config_generation_id.clone(),
+            snapshot: Arc::clone(&self.snapshot),
+            modules: self.modules.clone(),
+        }
+    }
+
+    pub fn admit_invocation(
+        &self,
+        invocation_id: router_core::InvocationId,
+        route_id: &str,
+    ) -> Result<PinnedRouteExecution, InvocationAdmissionError> {
+        self.pin_invocation(invocation_id).pin_route(route_id)
+    }
+}
+
+#[derive(Clone, Debug)]
+pub struct PinnedExecution {
+    invocation_id: router_core::InvocationId,
+    config_generation_id: ConfigGenerationId,
+    snapshot: Arc<ValidatedSnapshot>,
+    modules: BTreeMap<String, PinnedModuleGeneration>,
+}
+
+#[derive(Clone, Debug, Eq, PartialEq)]
+pub enum InvocationAdmissionError {
+    UnknownRoute {
+        route_id: String,
+    },
+    UnavailableModule {
+        module_id: String,
+    },
+    RouteCapabilityUnavailable {
+        route_id: String,
+        module_id: String,
+    },
+    OperationNotAdvertised {
+        module_id: String,
+        operation_id: String,
+    },
+}
+
+#[derive(Clone, Debug, Eq, PartialEq)]
+pub enum StartupStage {
+    Preflight,
+    ModuleAdmission,
+    Publication,
+}
+
+#[derive(Clone, Debug, Eq, PartialEq)]
+pub struct StartupError {
+    pub stage: StartupStage,
+    pub module_id: Option<String>,
+    pub message: String,
+    pub cleanup_failures: Vec<(String, String)>,
+}
+
+pub trait StartupAdapter {
+    type Error: std::fmt::Display;
+
+    fn preflight(&mut self, snapshot: &ValidatedSnapshot) -> Result<(), Self::Error>;
+
+    fn start_and_admit(
+        &mut self,
+        module: &EffectiveModule,
+        policy: router_core::DescriptorPolicy,
+        schema_limits: router_json_schema::Limits,
+    ) -> Result<router_core::AdmittedGeneration, Self::Error>;
+
+    fn cleanup(&mut self, module_id: &str) -> Result<(), Self::Error>;
+}
+
+pub fn start_serving<A: StartupAdapter>(
+    snapshot: &ValidatedSnapshot,
+    config_generation_id: ConfigGenerationId,
+    adapter: &mut A,
+) -> Result<ServingStartup, StartupError> {
+    adapter.preflight(snapshot).map_err(|_| StartupError {
+        stage: StartupStage::Preflight,
+        module_id: None,
+        message: "startup preflight failed".into(),
+        cleanup_failures: Vec::new(),
+    })?;
+
+    let schema_limits = snapshot.schema_limits().map_err(|_| StartupError {
+        stage: StartupStage::Preflight,
+        module_id: None,
+        message: "schema limit conversion failed".into(),
+        cleanup_failures: Vec::new(),
+    })?;
+    let mut admitted = BTreeMap::new();
+    for (module_id, module) in snapshot.config().modules() {
+        let policy = snapshot
+            .descriptor_policy(module_id)
+            .ok_or_else(|| StartupError {
+                stage: StartupStage::Preflight,
+                module_id: Some(module_id.clone()),
+                message: "configured module has no descriptor policy".into(),
+                cleanup_failures: Vec::new(),
+            })?;
+        match adapter.start_and_admit(module, policy, schema_limits.clone()) {
+            Ok(generation) => {
+                admitted.insert(module_id.clone(), generation);
+            }
+            Err(_) => {
+                let mut cleanup_failures = Vec::new();
+                if adapter.cleanup(module_id).is_err() {
+                    cleanup_failures.push((module_id.clone(), "cleanup failed".into()));
+                }
+                cleanup_failures.extend(cleanup_modules(adapter, admitted.keys().rev()));
+                return Err(StartupError {
+                    stage: StartupStage::ModuleAdmission,
+                    module_id: Some(module_id.clone()),
+                    message: "module start or admission failed".into(),
+                    cleanup_failures,
+                });
+            }
+        }
+    }
+
+    match snapshot.admit_startup(config_generation_id, admitted) {
+        Ok(startup) => Ok(startup),
+        Err(_) => {
+            let cleanup_failures =
+                cleanup_modules(adapter, snapshot.config().modules().keys().rev());
+            Err(StartupError {
+                stage: StartupStage::Publication,
+                module_id: None,
+                message: "startup publication validation failed".into(),
+                cleanup_failures,
+            })
+        }
+    }
+}
+
+fn cleanup_modules<'a, A: StartupAdapter>(
+    adapter: &mut A,
+    modules: impl Iterator<Item = &'a String>,
+) -> Vec<(String, String)> {
+    modules
+        .filter_map(|module_id| {
+            adapter
+                .cleanup(module_id)
+                .err()
+                .map(|_| (module_id.clone(), "cleanup failed".into()))
+        })
+        .collect()
+}
+
+impl PinnedExecution {
+    pub fn invocation_id(&self) -> &router_core::InvocationId {
+        &self.invocation_id
+    }
+
+    pub fn config_generation_id(&self) -> &ConfigGenerationId {
+        &self.config_generation_id
+    }
+
+    pub fn snapshot(&self) -> &ValidatedSnapshot {
+        &self.snapshot
+    }
+
+    pub fn module(&self, module_id: &str) -> Option<&PinnedModuleGeneration> {
+        self.modules.get(module_id)
+    }
+
+    pub fn pin_route(
+        &self,
+        route_id: &str,
+    ) -> Result<PinnedRouteExecution, InvocationAdmissionError> {
+        let route = self.snapshot.route(route_id).ok_or_else(|| {
+            InvocationAdmissionError::UnknownRoute {
+                route_id: route_id.to_owned(),
+            }
+        })?;
+        let target_module = route.definition.target_module.clone();
+        let target_generation = self.modules.get(&target_module).cloned().ok_or_else(|| {
+            InvocationAdmissionError::UnavailableModule {
+                module_id: target_module.clone(),
+            }
+        })?;
+        let descriptor = target_generation.admitted().handshake().descriptor();
+        if !descriptor
+            .capabilities()
+            .contains(&route.definition.target_capability)
+        {
+            return Err(InvocationAdmissionError::RouteCapabilityUnavailable {
+                route_id: route_id.to_owned(),
+                module_id: target_module,
+            });
+        }
+        let schemas = target_generation.admitted().schemas();
+        if schemas
+            .schema_identity(
+                &route.definition.target_operation,
+                router_core::PayloadRole::Input,
+            )
+            .is_none()
+            || schemas
+                .schema_identity(
+                    &route.definition.target_operation,
+                    router_core::PayloadRole::Output,
+                )
+                .is_none()
+        {
+            return Err(InvocationAdmissionError::OperationNotAdvertised {
+                module_id: target_module,
+                operation_id: route.definition.target_operation.clone(),
+            });
+        }
+        Ok(PinnedRouteExecution {
+            execution: self.clone(),
+            route_id: route_id.to_owned(),
+            target_module,
+            target_operation: route.definition.target_operation.clone(),
+            target_generation,
+        })
+    }
+}
+
+#[derive(Clone, Debug)]
+pub struct PinnedRouteExecution {
+    execution: PinnedExecution,
+    route_id: String,
+    target_module: String,
+    target_operation: String,
+    target_generation: PinnedModuleGeneration,
+}
+
+impl PinnedRouteExecution {
+    pub fn execution(&self) -> &PinnedExecution {
+        &self.execution
+    }
+
+    pub fn route_id(&self) -> &str {
+        &self.route_id
+    }
+
+    pub fn target_module(&self) -> &str {
+        &self.target_module
+    }
+
+    pub fn target_operation(&self) -> &str {
+        &self.target_operation
+    }
+
+    pub fn target_generation(&self) -> &PinnedModuleGeneration {
+        &self.target_generation
+    }
+}
+
 impl ValidatedSnapshot {
     pub fn config(&self) -> &EffectiveConfig {
         &self.0
+    }
+
+    pub fn module(&self, id: &str) -> Option<&EffectiveModule> {
+        self.0.modules.get(id)
+    }
+
+    pub fn route(&self, id: &str) -> Option<&EffectiveRoute> {
+        self.0.routes.get(id)
+    }
+
+    pub fn model(&self) -> Option<&ModelSettings> {
+        self.0.model()
+    }
+
+    pub fn model_source(&self) -> Option<&SourceProvenance> {
+        self.0.model_source()
+    }
+
+    pub fn limits(&self) -> &Limits {
+        self.0.limits()
+    }
+
+    pub fn limits_source(&self) -> &SourceProvenance {
+        self.0.limits_source()
+    }
+
+    pub fn schema_limits(&self) -> Result<router_json_schema::Limits, ConfigError> {
+        self.0.schema_limits()
+    }
+
+    pub fn descriptor_policy(&self, module_id: &str) -> Option<router_core::DescriptorPolicy> {
+        self.0.descriptor_policy(module_id)
+    }
+
+    pub fn connect_admission(
+        &self,
+        module_id: &str,
+        supported_protocols: router_core::ProtocolVersionRange,
+    ) -> Result<Option<router_core::ConnectAdmission>, ConfigError> {
+        let Some(policy) = self.0.descriptor_policy(module_id) else {
+            return Ok(None);
+        };
+        Ok(Some(router_core::ConnectAdmission::new(
+            supported_protocols,
+            policy,
+            self.0.schema_limits()?,
+        )))
+    }
+
+    pub fn validate_admitted_descriptor(
+        &self,
+        descriptor: &router_core::AcceptedDescriptor,
+    ) -> Result<(), ConfigError> {
+        self.0.validate_admitted_descriptor(descriptor)
+    }
+
+    pub fn validate_admitted_generation(
+        &self,
+        module_id: &str,
+        admitted: &router_core::AdmittedGeneration,
+    ) -> Result<(), ConfigError> {
+        if admitted.handshake().descriptor().module_id() != module_id {
+            return Err(error(
+                ConfigErrorCategory::InvalidReference,
+                &SourceProvenance::builtin(),
+                format!("modules.{module_id}"),
+                "admitted generation identity does not match the configured module",
+            ));
+        }
+        self.validate_admitted_descriptor(admitted.handshake().descriptor())?;
+        for (route_id, route) in &self.0.routes {
+            let definition = &route.definition;
+            let operation_id = if definition.source_module == module_id {
+                Some((&definition.source_operation, "source_operation"))
+            } else if definition.target_module == module_id {
+                Some((&definition.target_operation, "target_operation"))
+            } else {
+                None
+            };
+            if let Some((operation_id, field)) = operation_id {
+                let schemas = admitted.schemas();
+                let has_input = schemas
+                    .schema_identity(operation_id, router_core::PayloadRole::Input)
+                    .is_some();
+                let has_output = schemas
+                    .schema_identity(operation_id, router_core::PayloadRole::Output)
+                    .is_some();
+                if !has_input || !has_output {
+                    return Err(error(
+                        ConfigErrorCategory::InvalidReference,
+                        &route.source,
+                        format!("routes.{route_id}.{field}"),
+                        "configured route operation is not admitted with input and output schemas",
+                    ));
+                }
+            }
+        }
+        Ok(())
+    }
+
+    pub fn admit_startup(
+        &self,
+        config_generation_id: ConfigGenerationId,
+        modules: BTreeMap<String, router_core::AdmittedGeneration>,
+    ) -> Result<ServingStartup, ConfigError> {
+        for (module_id, admitted) in &modules {
+            if !admitted.is_ready() {
+                return Err(error(
+                    ConfigErrorCategory::InvalidReference,
+                    &SourceProvenance::builtin(),
+                    format!("modules.{module_id}.generation"),
+                    "startup admission contains a module generation that is not Ready",
+                ));
+            }
+            self.validate_admitted_generation(module_id, admitted)?;
+        }
+        let expected = self.0.modules.keys().collect::<BTreeSet<_>>();
+        let actual = modules.keys().collect::<BTreeSet<_>>();
+        if expected != actual {
+            let missing = expected
+                .difference(&actual)
+                .next()
+                .map(|id| id.as_str())
+                .unwrap_or("unknown");
+            return Err(error(
+                ConfigErrorCategory::InvalidReference,
+                &SourceProvenance::builtin(),
+                format!("modules.{missing}"),
+                "startup admission must contain exactly one admitted generation for each configured module",
+            ));
+        }
+        let modules = modules
+            .into_iter()
+            .map(|(module_id, generation)| {
+                (
+                    module_id.clone(),
+                    PinnedModuleGeneration {
+                        config_generation_id: config_generation_id.clone(),
+                        module_id,
+                        generation: Arc::new(generation),
+                    },
+                )
+            })
+            .collect();
+        Ok(ServingStartup {
+            config_generation_id,
+            snapshot: Arc::new(self.clone()),
+            modules,
+        })
     }
 }
 
