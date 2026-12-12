@@ -44,12 +44,16 @@ impl From<DescriptorValidationError> for HandshakeValidationError {
 
 #[derive(Clone, Copy, Debug, Eq, PartialEq)]
 pub enum ReadyError {
+    MissingGeneration,
+    InvalidGeneration,
     WrongGeneration,
 }
 
 impl std::fmt::Display for ReadyError {
     fn fmt(&self, formatter: &mut std::fmt::Formatter<'_>) -> std::fmt::Result {
         match self {
+            Self::MissingGeneration => formatter.write_str("Ready lacks a generation ID"),
+            Self::InvalidGeneration => formatter.write_str("Ready has an invalid generation ID"),
             Self::WrongGeneration => formatter.write_str("Ready references a different generation"),
         }
     }

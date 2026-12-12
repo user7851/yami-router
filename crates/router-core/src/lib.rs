@@ -298,6 +298,19 @@ pub use handshake::{
     HandshakeAck, HandshakeValidationError, ReadyError, ValidatedHandshake, validate_handshake,
 };
 
+mod schema;
+pub use schema::{
+    AdmittedGeneration, ConnectAdmission, ConnectAdmissionError, DispatchValidationError,
+    GenerationSchemas, PayloadRole, PayloadValidationError, SchemaAdmissionError, SchemaDocument,
+    ValidatedJsonPayload, admit_wire_handshake, handshake_ack_from_wire, schemas_from_descriptor,
+};
+
+mod runtime;
+pub use runtime::{
+    ConnectRuntime, ConnectRuntimeUpdate, InvocationOutputMode, InvocationUpdate,
+    RuntimeDiagnostic, RuntimeDiagnosticKind, RuntimeFrameError, RuntimeServerEvent,
+};
+
 impl From<outcome::ValidationError> for TerminalOutcomeError {
     fn from(error: outcome::ValidationError) -> Self {
         match error {

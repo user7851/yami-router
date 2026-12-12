@@ -1,64 +1,92 @@
-# Handoff: реализация Router/Core по спецификации
+# Handoff: актуальное состояние Router/Core
 
-**Для нового технического чата.** Реализовать новый Rust Router/Core проект по `development/router-platform-specification.md`. Этот handoff не разрешает менять утверждённые семантики ради удобства реализации. Старый Python MVP не переносить и совместимость с ним не обеспечивать.
+**Обновлено:** 2026-12-12. Этот документ — рабочая передача следующей технической сессии, а не утверждение о production readiness. Реализованные типы и библиотеки пока не образуют работающий Router runtime. Нормативную семантику менять только отдельным согласованным versioned change.
 
-## Источник истины
+## Цель
 
-1. Нормативный контракт: `development/router-platform-specification.md`.
-2. Base wire mapping: `development/protocol/router_module.proto`.
-3. Правило protobuf compatibility и feasibility gate: `development/protocol/README.md`.
-4. Очередность/conformance gates: `development/router-core-next-steps.md`.
-5. Статусы решений: `development/router-contract-decisions.md`.
-6. Все остальные router proposal/review/scenario documents — supporting rationale/history. При конфликте применять нормативную спецификацию. Не поднимать повторно вопрос, уже закрытый в ней, без воспроизводимого feasibility failure и конкретного versioned change proposal.
+Реализовать Rust Router/Core по `development/router-platform-specification.md`: собственное ядро и собственные runtime-компоненты; внешние модули работают отдельными процессами или configured remote endpoints по опубликованному контракту. Использовать зрелые проекты GitHub как источник кода для сокращения крупных объёмов реализации: изучать, проверять лицензию/provenance и переносить подходящие алгоритмы/блоки внутрь собственных компонентов. Не подключать чужие SDK, библиотеки, frameworks или программы как runtime-компоненты. Следовать `development/github-code-reuse-policy.md`.
 
-## Подтверждённые продуктовые ограничения
+## Источники истины
 
-- Rust ядро и router; внешние modules — отдельные процессы на любом языке.
-- Local processes: Linux. Remote modules: configured endpoint, исходящее соединение Router, TLS + token, без registration/discovery.
-- Model adapters — взаимозаменяемые внутренние Rust components.
-- Router даёт инструменты, modules реализуют логику; router не содержит domain workflow DSL/engine.
-- Прямые module routes не запускают модель автоматически.
-- Model environment доверенная, root by default; sandbox/destructive-action restrictions не требуются.
-- Router crash в base release — clean failure: no resume/replay.
-- Исторический handoff прежнего Python-проекта находится в `archive/legacy-python-agent/session-handoff.md`; секреты удалены. Проверить git status до изменений, сохранить пользовательские файлы и `opencode.jsonc`, не коммитить/не подключаться к VM без отдельного поручения.
+1. Нормативная архитектура и семантика: `development/router-platform-specification.md`.
+2. Wire IDL: `development/protocol/router_module.proto`; protobuf compatibility: `development/protocol/README.md`.
+3. Schema semantics: `development/payload-schema-profile.md`.
+4. Решения и их статус: `development/router-contract-decisions.md`.
+5. Правила изучения/переноса кода: `development/github-code-reuse-policy.md`.
+6. Реализационный статус и ближайшая очередь: `development/IMPLEMENTATION-PLAN.md` и связанные schema/config планы.
+7. Другие proposal/review документы — supporting rationale/history. При конфликте применять нормативную спецификацию. Старый Python MVP не переносить и совместимость с ним не обеспечивать.
 
-## Решённые target choices
+## Подтверждённые границы
 
-- Protobuf v3 + gRPC/HTTP2; Linux UDS local; TLS/TCP remote.
-- Dynamic JSON Schema Draft 2020-12 bounded subset `router-json-schema-1` для operation payloads.
-- Hybrid capability model: configured identity/trust/allowlist + handshake descriptor; immutable per generation.
-- Outcome/cause/execution-knowledge независимы; no automatic retry after possible dispatch; no exactly-once claim.
-- Base event profile volatile accepted; durable profile, live media, live config reload and quorum join are future named/versioned profiles.
-- Base join primitives `all` and `any`; no router-owned workflow graph.
-- Standard logs exclude payload and secrets by default.
-- Чужие программы, SDK, framework и библиотеки не встраиваются в ядро/router как runtime components. Код GitHub разрешено исследовать и выборочно переносить внутрь проекта после license/provenance review, адаптации к контракту и собственных tests. Следовать `development/github-code-reuse-policy.md`; никакой runtime dependency не подразумевается.
-- Defaults and limits are in §11 of normative spec and can only be changed through explicit validated config.
+- Rust ядро и router; внешние modules — отдельные процессы на разных языках либо заранее настроенные remote endpoints.
+- Local process profile: Linux. Remote module: router инициирует соединение к configured endpoint с TLS и operator token; registration/discovery не поддерживаются.
+- Router предоставляет execution/reliability primitives; предметную логику и workflow orchestration реализуют modules. В router нет domain workflow DSL/engine.
+- Прямые module routes не вызывают модель автоматически. Model adapters — собственные сменные Rust-компоненты; Model Core владеет model loop и action handoff.
+- Base profile: clean failure при router crash, без resume/replay; volatile runtime/task/event state; no exactly-once claim.
+- Sandbox не является требованием текущей доверенной среды; это не отменяет process lifecycle и resource limits.
+- Обычные логи не содержат payload/secrets по умолчанию.
+- Сторонний код разрешено исследовать и переносить только с проверкой лицензии/provenance, адаптацией к контракту и собственными тестами. Закреплённые build-time code generators допустимы отдельно; runtime dependency не подразумевается.
 
-## Проверки во время реализации
+## Текущее состояние реализации
 
-Архитектурная документация задаёт целевую систему и контракт; перечисленные ниже проверки — задачи реализации, а не предварительное условие для начала работы.
+Последнее проверенное состояние репозитория — `main`, `HEAD 4f3dfc7` (`Add router core schema and config foundations`), на 11 коммитов впереди `origin/main`. Это фактический baseline для продолжения, но перед работой повторно проверить `git status` и историю. Пользовательский untracked `opencode.jsonc` не менять.
 
-1. Установить/зафиксировать `protoc` и gRPC codegen toolchain, скомпилировать собственный `router_module.proto`, проверить generated bindings и правила резервирования field/enum values. Codegen — build-time tool, не runtime dependency.
-2. Реализовать собственные transport bindings и проверить их совместимость с двумя независимыми non-Rust module implementations; не основывать Router runtime на чужом Rust SDK. Исследование GitHub-кода и возможный перенос алгоритмов/фрагментов проходят по `development/github-code-reuse-policy.md`.
-3. Проверить Linux child process tree termination, включая descendants/orphans и socket cleanup.
-4. Сверить собственный валидатор и два независимых валидатора `router-json-schema-1` по общим golden-векторам; согласованность accept/reject и границ — тестируемое требование.
-5. Создать собственный semantic fixture runner с детерминированным управлением race points; проверять side-effect counts и допустимые unknown outcomes.
-6. Провести base-profile interoperability с non-Rust mock/reference modules.
+В workspace присутствуют четыре crates: `router-core`, `router-protocol`, `router-json-schema`, `router-config`.
 
-Если проверка выявит несовместимость или невозможное требование, описать reproducer и предложить versioned change, сохраняя архитектурную семантику. Не менять контракт молча.
+### Уже реализовано
 
-## Suggested implementation order after gates
+- **`crates/router-protocol`**: generated Protobuf/gRPC bindings из собственного IDL через закреплённые build-time `prost`/`tonic` codegen инструменты; descriptor/wire regression tests. Это bindings и compile-time generation, не законченный transport runtime.
+- **`crates/router-core`**: opaque/typed IDs и causal context; outcome/cause/execution semantics и domain↔wire mapping; protocol version range negotiation; descriptor identity/capability/extension checks; immutable validated handshake snapshot и generation-bound Ready check; минимальная invocation lifecycle с одним dispatch и неизменяемым первым terminal.
+- **Schema/generation admission seam** (`crates/router-core/src/schema.rs`): generation-scoped immutable `GenerationSchemas`; protobuf descriptor and `HandshakeAck` conversion; `ConnectAdmission` принимает initial Ack/Ready server frames, проверяя заголовки, protocol, connection generation, state order и matching Ready. После Ready runtime client/server envelope validators запрещают повторный handshake и проверяют protocol/message/generation IDs; malformed envelopes закрывают gate. `dispatch_validated`/`validate_then_accept` защищают semantic callbacks.
+- **Pure server runtime dispatch seam** (`crates/router-core/src/runtime.rs`): `ConnectRuntime` соединяет admission с body dispatch; correlation по invocation ID для Accepted/Started/OperationEvent/Terminal; lifecycle stages, строго возрастающая (без требования contiguous) event sequence, output/event payload schema validation до выдачи update, диагностики late terminal и unknown invocation, fatal protocol error close. По решению пользователя неизвестные invocation ID отбрасываются с диагностикой без закрытия generation; повторы Accepted/Started не меняют lifecycle; первый валидный terminal immutable, поздние terminal только диагностируются. Это не stream I/O и не e2e handler: client frames не dispatch-ятся; route/event/runtime body families, bounded queues, sinks/backpressure, deadlines/cancel, gRPC Connect handler и process lifecycle отсутствуют.
+- **`crates/router-json-schema`**: собственный crate для строгого JSON parse, compile/validation профиля `router-json-schema-1`, local JSON Pointer refs, JCS/SHA-256 identity, binary64 semantics, resource limits и тестов/fuzz harness.
+- **`crates/router-config`**: чистый typed startup parse/merge/validation с precedence, provenance, explicit Add/Replace без deep merge, path rules, secret-safe errors и immutable validated snapshot. Crate не выполняет I/O и side effects.
 
-1. Protobuf generated crate and semantic types/errors/ID validation.
-2. Strict config parser/merge/validation and deterministic route authorization.
-3. Собственные module process manager + gRPC UDS/remote TLS channel + handshake/generation lifecycle; изучать upstream-код и переносить подходящие фрагменты только по `development/github-code-reuse-policy.md`.
-4. Invocation correlation, streams, cancellation/deadline state machine and conformance harness.
-5. Runtime/task manager, direct routes, child lifecycle and bounded branch/join primitives.
-6. Model core/adapters and explicit action handoff.
-7. Volatile source event profile, transfer data plane, observability and shutdown.
-8. Re-run all cross-language conformance cases; only then production readiness.
-9. Durable/live profiles are separate projects with their own failure model and tests; not part of base runtime completion.
+### Не реализовано — важно не переоценить готовность
 
-## First task in the new technical chat
+- Нет исполняемого Router runtime, listener/client transport pipeline, gRPC/HTTP2 control stream, Linux UDS или remote TLS channel.
+- Нет module process manager: запуск, readiness, stdout/stderr handling, process-tree shutdown, reconnect и generation drain.
+- Handshake/descriptor — pure semantic validation, не сетевой handshake и не полная Ready admission pipeline; TLS, hostname verification, token delivery, credential resolution и revocation не реализованы.
+- JSON Schema подключён в `router-core` на semantic API уровне: admission controller проверяет заголовки protobuf Ack/Ready frames, выполняет schema/descriptor/protocol admission и принимает Ready только с тем же generation. После Ready pure validators сверяют runtime envelopes; `ConnectRuntime` диспетчеризует ограниченные correlated server invocation lifecycle/event/terminal frames и валидирует JSON output/event до consumer-facing update. Некорректный body/state закрывает gate. Это всё ещё не сетевой stream handler, framing/I/O, bounded sink/backpressure или полная обработка всех body families.
+- `router-config` не имеет утверждённой production file grammar/schema; не читает файлы/env, не разрешает credentials, не запускает процессы и не публикует config generations.
+- Invocation lifecycle — минимальный локальный тип: нет deadlines, cancellation grace, concurrent race linearization, multiplexed stream ordering, bounded queues, transport cancellation и retry orchestration.
+- Нет router-owned routing table/runtime/task/child manager, branch execution/join `all`/`any`, volatile event delivery, transfer data plane, model core/provider adapters, action authorization pipeline или observability runtime.
+- Нет двух независимых non-Rust modules, cross-language end-to-end conformance, Linux/VM gate интегрированного состояния или production sign-off.
+- MCP client/adapter ещё не реализован. Если MCP входит в целевой scope, реализовать собственный MCP integration по протоколу; GitHub-реализации можно использовать как источники кода по reuse policy, а не подключать SDK как router runtime.
 
-Read `development/router-platform-specification.md`, `development/protocol/router_module.proto`, and this handoff. Inspect the repository and current Git status without overwriting existing changes. Begin implementation from the documented architecture. Add the toolchain, interoperability, schema golden-vector, process lifecycle and fault-injection checks alongside the relevant implementation components; report failures and propose versioned contract changes only when evidence shows the documented semantics cannot be met.
+## Проверки известного baseline
+
+В текущей Windows-сессии после текущих runtime-dispatch изменений выполнены:
+
+- `cargo test -p router-core --locked` — 52 passed. Полные workspace gates повторить для текущего diff ниже.
+- `cargo fmt --all -- --check` — успешно.
+- `cargo clippy --workspace --all-targets --locked -- -D warnings` — успешно.
+- `git diff --check` — успешно; Git может выводить предупреждения о LF→CRLF.
+
+Это локальные Windows проверки, не Linux/VM или end-to-end conformance gate. Ignored schema test требует отдельно заданный `ROUTER_JSON_SCHEMA_ES6_CORPUS`.
+
+## Ближайшая очередь
+
+Приоритеты MAIN находятся в `development/IMPLEMENTATION-PLAN.md`; актуальные технические шаги:
+
+1. **Connect/runtime semantic slice.** Pure controller проверяет initial Ack/Ready, schema/generation admission, runtime client/server envelopes; `ConnectRuntime` dispatch-ит correlated server `Accepted`/`Started`/`OperationEvent`/`Terminal`, invocation lifecycle и ordered event sequence с schema validation JSON output/event. Unsupported body family возвращает explicit error; invalid runtime body/state закрывает gate. Следом: Connect stream I/O, client egress/correlation routing, bounded queues/sinks, остальной body dispatch и Linux process/UDS; end-to-end не заявлять до transport/runtime integration.
+2. **Config production schema/API.** Разобрать `development/STARTUP-CONFIG-SCHEMA-QUESTIONS.md`; согласовать только поля/семантику, подтверждённые нормативной спецификацией. Определить связь validated snapshot с module descriptors, generation IDs, credential-reference checks и порядком admission до side effects.
+3. **Собственный transport/process vertical slice.** Сначала Linux child + UDS + readiness/handshake + process cleanup; затем remote TLS/TCP с hostname/certificate verification и token policy. До реализации определить seams и bounded backpressure. Использование/перенос upstream-кода — только с provenance/license review и локальными тестами по reuse policy.
+4. **Полная invocation pipeline.** Deadline/budget propagation, cancellation grace, stream ordering, bounded queues, deterministic concurrent race tests, immutable terminal transition и no replay after possible dispatch; подключить к transport.
+5. **Runtime и routing.** Startup side effects после полной config validation; explicit route authorization, runtime/task/child handles, quotas, branch primitives `all`/`any`, failure/cancel/expiry semantics.
+6. **Данные и модель.** Volatile event acceptance, bounded transfer/digest/expiry/backpressure; собственный Model Core и adapter seams с explicit per-turn action allowlist; secret-safe diagnostics/observability.
+7. **Production/interoperability checkpoint.** Два независимых non-Rust module clients, language-neutral golden fixtures, UDS/TLS/process-tree/fault-injection checks и общий fmt/test/Clippy gate. Linux/VM validation остаётся обязательной перед заявлением готовности.
+
+Расширенные исчерпывающие schema matrices и длительные fuzz/conformance кампании отмечены как отдельные follow-up в профильных планах; не смешивать их статус с текущим runtime gap и не объявлять полную conformance без evidence.
+
+## Проверка и рабочие ограничения для следующей сессии
+
+1. Начать с `git status -sb`, `git log -1 --oneline` и сверки фактического дерева; сохранять все текущие изменения. Не менять пользовательский `opencode.jsonc`.
+2. Не коммитить/не пушить, не менять VM/Settings и не использовать чужие worktrees без отдельного поручения пользователя.
+3. Перед переносом кода GitHub оформить карточку `development/code-provenance/` по `development/github-code-reuse-policy.md`: immutable upstream revision, точные файлы/символы, лицензия/notices, адаптация, исключённые части, собственные тесты и сопровождение.
+4. Не менять протокольную семантику молча. При воспроизводимом противоречии подготовить конкретный versioned change proposal.
+5. На каждом законченном блоке запускать подходящие минимальные тесты; перед интеграционным/Linux checkpoint повторить workspace fmt/test/Clippy и `git diff --check`.
+
+## Первое действие следующей сессии
+
+Продолжить Connect transport vertical slice: реализовать gRPC `Connect` stream handler, который прогоняет frames через admission/runtime semantics, добавляет client egress/correlation routing и bounded ingress/egress queues/sinks. Затем — Linux child + UDS readiness/cleanup в доступной Linux/VM среде. Текущий tree содержит pure server invocation dispatch, но не network I/O, все body families, sink/backpressure или process lifecycle; Linux/VM gate обязателен перед общим checkpoint. Не менять нормативную семантику и не подключать сторонний runtime crate.

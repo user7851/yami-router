@@ -96,6 +96,8 @@ Outcome отдельно содержит cause (`invalid_input`, `unsupported`,
 
 До dispatch cancel/deadline даёт `not_started`. После dispatch router отправляет cancel best-effort; по истечении cancellation grace без terminal outcome результат — `unknown`, cause указывает cancel/deadline/transport. Первый валидный terminal transition, сериализованный router, побеждает; поздние результаты не переписывают состояние и учитываются только диагностически.
 
+Корреляция module-originated `Accepted`, `Started` и `Terminal` ведётся по `(connection_generation, invocation_id)`. Router регистрирует invocation до отправки module-у. Неизвестный ID не создаёт invocation и не меняет чужое состояние: кадр отбрасывается и учитывается в диагностике; единичный такой кадр не закрывает соединение. Повторный `Accepted`/`Started` для известного вызова — безвредный no-op с диагностикой. `Started` допустим без предшествующего `Accepted`; пришедший позднее `Accepted` не меняет стадию. После terminal любые `Accepted`/`Started` игнорируются и диагностируются. Первый валидный `Terminal` остаётся неизменным: повтор с тем же исходом диагностируется как duplicate, другой исход — как conflicting late terminal; ни один из них не переписывает результат. Поведение при устойчивом потоке неизвестных ID определяется политикой защиты соединения отдельно; единичный кадр не является основанием для закрытия.
+
 Router не повторяет уже dispatched invocation, включая reconnect. Retry разрешённой operation — новая invocation identity и explicit policy; стабильный idempotency key может связывать логические попытки. `retryable` — hint, не гарантия отсутствия side effect. Exactly-once внешних side effects не обещается.
 
 ### 4.2 Streams

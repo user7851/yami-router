@@ -1,76 +1,47 @@
-# План Side A — валидатор `router-json-schema-1`
+# План интеграции и сопровождения `router-json-schema-1`
 
-**Задание для отдельной сессии/агента.** Реализовать большой изолированный Rust-блок: строгий валидатор payload schemas для нормативного профиля `router-json-schema-1`, с golden fixtures и полноценными тестами. Работать по этому плану и первичным документам; не интегрировать результат в основную workspace самостоятельно.
+**Статус:** Side A перенесён в основной workspace и закоммичен в `4f3dfc7`. Этот документ — актуальный implementation/handoff ledger, а не утверждение о полной production conformance. Следовать спецификации и `development/payload-schema-profile.md`, не старым отметкам Side A.
 
 ## Источники истины
 
-1. `development/router-platform-specification.md`, прежде всего §3.1 и связанные лимиты §11.
-2. `development/payload-schema-profile.md` — детальная нормативная семантика профиля и допустимые keywords.
-3. При конфликте действует спецификация; supporting proposals являются только обоснованием/историей.
-4. Координация/общие запреты — `development/IMPLEMENTATION-PLAN.md`.
+1. `development/router-platform-specification.md` §3.1 и §11.
+2. `development/payload-schema-profile.md` — нормативный subset и numeric/equality semantics.
+3. `development/IMPLEMENTATION-PLAN.md` — интеграционная очередь и общие правила.
 
-## Неприкосновенные границы
+## Реализация в main
 
-- До начала выполнить `git status`; работать только в собственном worktree/ветке, не в общей рабочей копии.
-- Размещать реализацию и fixtures временно в `parallel-work/router-json-schema/`. Не перемещать самостоятельно в `crates/` и не подключать к корневому workspace.
-- **Нельзя изменять:** корневые `Cargo.toml`, `Cargo.lock`, `rust-toolchain.toml`; любые `crates/**` (особенно `crates/router-core/**`); `development/IMPLEMENTATION-PLAN.md`; `development/IMPLEMENTATION-PLAN-STARTUP-CONFIG.md`; `development/protocol/**`; файлы/ветку Side B; `opencode.jsonc`; `Settings/vm/**` и VM configuration.
-- Не выполнять `cfg switch`, не менять и не использовать общий VM validation checkout. VM testing выполняет только основная сессия после интеграции.
-- Не менять нормативные документы/semantics, не менять ранее созданные коммиты, не использовать `git commit --amend` и не выполнять push/merge в `main`.
-- Не выполнять сетевые загрузки схем/`$ref`; не добавлять coercion, implicit defaults, mutation, silent keyword ignore, draft-wide behavior сверх профиля.
-- Не логировать payload/секреты. Не добавлять API, не предусмотренные профилем, как будто они нормативны.
+- Production workspace path: `crates/router-json-schema/`; crate включён в root Cargo workspace.
+- `src/lib.rs`: строгий JSON parser, `Limits`, `ErrorClass`/`ValidationError`, schema compiler, local JSON Pointer refs, immutable `CompiledSchema`, JCS/SHA-256 identity и payload validation.
+- `src/tests.rs`, `fixtures/*.json`: golden vectors, numeric/JCS/shared vectors, parser/schema/payload/resource boundary tests, properties и deterministic mutation robustness test.
+- `fuzz/`: cargo-fuzz target `compile_validate`, пять corpus seeds и собственный fuzz lockfile.
+- Нормативный профиль использует IEEE-754 binary64 для numeric type/bounds/equality/enum/const/uniqueItems; `1`, `1.0`, `1e0` эквивалентны, signed zero равен нулю.
+- `router-core::GenerationSchemas` интегрирует compiler в generation-scoped immutable schema snapshot: admission проверяет profile, compile и declared canonical digest; дубликаты operation/role отклоняются. `ValidatedHandshake::admit_schemas` связывает compilation с generation, а `accept_ready_with_schemas` запрещает Ready с отсутствующим/чужим snapshot.
+- `GenerationSchemas::validate_payload` проверяет schema ID/profile/digest и возвращает `ValidatedJsonPayload` с исходными bytes, parsed value, identity и generation. Input errors map к `invalid_input`, output/event errors — к `protocol_error`, лимит — к `resource_exhausted`. `InvocationLifecycle::dispatch_validated` выполняет validation до перехода в dispatched.
+- Реализованная граница остаётся pure semantic API без transport I/O: `ConnectAdmission` проверяет Ack/Ready и runtime envelope headers; `ConnectRuntime` добавляет limited server body/correlation dispatch для `Accepted`, `Started`, ordered `OperationEvent` и `Terminal`, с lifecycle transition и generation-pinned validation output/event JSON перед выдачей updates. Неподдержанные server body families возвращают explicit error; invalid runtime body/state закрывает admission gate. `validate_then_accept` остаётся отдельной schema API. Regression tests покрывают handshake-to-ready, correlation, ordered sequence, unknown invocation, invalid event payload, terminal first/late и descriptor output-mode constraints. Сетевой handler, client egress processing, bounded queues, sinks и сквозные эффекты не реализованы.
 
-## Изоляция Cargo
+## Что уже проверено
 
-- Создать самостоятельный crate/workspace под `parallel-work/router-json-schema/` с собственным `Cargo.toml` и `Cargo.lock`. Не зависеть от изменяемого корневого workspace и не редактировать его manifests.
-- Допускается обычная `serde`/JSON ecosystem dependency только если семантика профиля сохраняется. Проверить crate-поведение для duplicate JSON object keys: если стандартный parser теряет дубликаты, реализовать strict parser/visitor или небольшой dedicated parsing layer, чтобы дубликаты отклонялись.
-- Зафиксировать версии в локальном lockfile. Не запускать широкие обновления зависимостей без нужды.
-- Публичные API должны позволять позднее интегрировать schema compilation/validation без необходимости оборачивать глобальные singletons; не предполагать, что side crate уже является готовым Router SDK.
+- В основном workspace перед коммитом `4f3dfc7`: `cargo fmt --all -- --check`; `cargo test --workspace --locked` (73 passed, 1 ignored); Clippy `--workspace --all-targets --locked -- -D warnings`; `git diff --check` — успешно.
+- В Side A ранее прошёл optional official RFC 8785 ES6 numeric serialization corpus (100,000,000 чисел), ограниченные независимые JCS/schema cross-checks, property tests, 65,536 seeded mutation cases и ограниченный 100-second cargo-fuzz run без найденных crash/timeout.
+- Эти проверки не доказывают полную Draft 2020-12/profile conformance, cross-language work-accounting equivalence или production readiness. VM/Linux gate интегрированного коммита ещё нужен ближе к общему checkpoint.
 
-## Объём реализации
+## Приоритетные следующие шаги
 
-### A1 — Строгий JSON и resource accounting
+1. Закрыто на pure semantic API уровне: `ConnectAdmission` проверяет protobuf Ack/Ready ServerFrame envelope, применяет protocol/descriptor/schema admission и generation pinning; после Ready frame validators обеспечивают protocol/message/generation ID checks для runtime client/server envelopes. `ConnectRuntime` dispatch-ит ограниченный набор correlated server invocation bodies и event/terminal payloads; остальные body families и transport handler остаются следующими этапами.
+2. Input до dispatch закрыт lifecycle seam-ом; output/event validation и consumer callback `validate_then_accept` гарантирует, что consumer не вызывается при отказе. Реального sink/runtime wiring по-прежнему нет.
+3. Integration unit tests в `router-core`: handshake/schema generation match, invalid schema digest/profile/duplicates, descriptor conversion, payload identity, input reject-before-dispatch, output/event no-callback-on-rejection и budget-exhaustion mapping. Pure runtime regression tests покрывают correlated invocation lifecycle, sequence, invalid payload и terminal immutability; при реализации реальных sinks добавить reject-before-forward тест.
+4. API/type ownership выбраны без стороннего runtime crate: `router-core` владеет generation binding/error mapping, `router-json-schema` — parsing/compile/validation.
+5. Оставить полную conformance matrix, дополнительные независимые validators и длительный fuzzing отдельными follow-up пунктами; не блокировать ими обычную работу.
 
-- [ ] Парсить UTF-8 RFC 8259 JSON; отвергать некорректный UTF-8, trailing non-whitespace bytes, duplicate object member names, невалидные числа, NaN/Infinity.
-- [ ] Парсить каждый JSON number в IEEE-754 binary64 с корректным округлением; отклонять non-finite, ненулевое underflow в ноль, integer-valued значения вне safe integer range ±(2^53−1) и exponent magnitude > 10,000. Числовые литералы не сравнивать как исходные decimal tokens.
-- [ ] Ввести explicit limits/options для schema bytes, payload bytes, nesting depth, schema nodes и deterministic work; использовать defaults из нормативной §11: 1 MiB schema, 8 MiB payload, depth 64, 100,000 schema nodes, 10,000,000 work units отдельно на schema parse+compile и cumulative payload parse+validation для каждого request. 100 ms — best-effort monotonic deadline, не hard limit и не conformance assertion.
-- [ ] При исчерпании бюджета возвращать отдельный `resource_exhausted`, не смешивать с invalid schema/payload.
+## Известные ограничения
 
-### A2 — Компиляция schema profile
+- `serde_json` deserialization и JCS canonicalization — непрерываемые library calls. Deadline checkpoints ограничивают собственные обходы, но не гарантируют hard 100 ms worst-case; в спецификации deadline best-effort.
+- Независимая validator cross-check охватывала только часть payload vectors; schemasafe отказался компилировать часть разрешённых enum + numeric-bound комбинаций по собственному ограничению. Не трактовать это как успешную полную conformance.
+- Deterministic work accounting и границы schema-node/ref graph покрыты существенными targeted/property/regression tests, но полная исчерпывающая матрица не закрыта.
+- Семантика `binary64` является принятой в профиле; не возвращать exact-decimal сравнение.
 
-- [ ] Требовать JSON object; dialect и набор keywords ровно как `payload-schema-profile.md`.
-- [ ] У каждого schema node ровно один из `type` или `$ref`; разрешённые одиночные types: object, array, string, integer, number, boolean, null.
-- [ ] Только listed keywords; отклонять неизвестные, unsupported и неправильно применённые по типу keywords.
-- [ ] Проверять `additionalProperties` как обязательный для object boolean/schema; обязательный `items` для array; `required` ⊆ `properties`; корректность и согласованность bounds.
-- [ ] Реализовать только local JSON Pointer fragments `#` и `#/...`; корректное escaping/unescaping pointer tokens; отклонять external URI, anchors, file/network refs, unresolved pointer и cycles.
-- [ ] Разрешать unreferenced `$defs`, но проверять структуру/лимиты согласно профилю.
-- [ ] Обеспечить immutable compiled schema и привязку к schema id/profile/digest.
-- [ ] Для digest применять RFC 8785 JCS и SHA-256 по canonical schema bytes. Сверить наличие подходящего решения; не подменять JCS обычной сериализацией без тестов.
+## Границы изменений
 
-### A3 — Payload validation
-
-- [ ] Проверять exact type, enum/const совместно, object property/required/additionalProperties, array items/length/uniqueItems, string length как Unicode scalar values.
-- [ ] Numeric bounds, integer type, `const`/`enum`, equality и `uniqueItems` использовать normative binary64 value; отрицательный и положительный ноль равны; эквивалентные decimal spellings с одним binary64 значением сравниваются одинаково.
-- [ ] `uniqueItems` выполнять по JSON value equality, включая binary64 numeric equality; deterministic work charging включает все сравнения пар.
-- [ ] Никаких coercion, defaults, property stripping, mutation/normalization входного payload.
-- [ ] Результат проверки должен сохранять исходную семантику payload и schema identity; errors должны иметь безопасные структурированные пути/codes и не обязаны включать значения payload.
-
-### A4 — Shared fixtures и tests
-
-- [ ] Создать machine-readable accept/reject golden vectors внутри side crate (например, `fixtures/`), пригодные позднее для Rust и независимых non-Rust validators.
-- [ ] Покрыть все keywords и boundaries: exact type, missing/extra properties, required, bounds, array item mismatch, Unicode scalar counts, binary64 numeric boundaries/equality, enum+const, JSON-value uniqueness, nested refs/escaped pointers, cycles, unknown/unsupported keyword, wrong keyword applicability, duplicate names, trailing data, depth/size/node/work exhaustion.
-- [ ] Для каждого reject vector указать категорию: syntax, invalid schema, invalid payload либо resource exhausted. Не привязывать фикстуры к нестабильным английским текстам ошибок.
-- [ ] В Rust тестах прогонять полный каталог vectors и assert accept/reject class.
-- [ ] Добавить golden vectors для корректного binary64 rounding, equivalent spellings (`1`, `1.0`, `1e0`), negative zero, безопасной integer границы, overflow, nonzero underflow, exponent limit и детерминированного work exhaustion (включая uniqueItems); performance timing tests не являются conformance assertions.
-- [ ] Добавить metamorphic/property tests, где они помогают обнаружить расхождения canonical equality/ordering/binary64 handling, не заменяя нормативные golden vectors.
-
-## Проверки, коммит, передача
-
-- [ ] `cargo fmt --manifest-path parallel-work/router-json-schema/Cargo.toml --all -- --check`.
-- [ ] `cargo test --manifest-path parallel-work/router-json-schema/Cargo.toml --locked`.
-- [ ] `cargo clippy --manifest-path parallel-work/router-json-schema/Cargo.toml --all-targets --locked -- -D warnings`.
-- [ ] `git diff --check`; review всех новых файлов, отсутствия путей за пределы разрешённого каталога и секретов.
-- [ ] Создать один/несколько тематических коммитов в собственной ветке, не сливать в main.
-- [ ] Передать основной сессии commit hash, краткую карту API/архитектуры, перечень файлов, результаты команд, ограничения/известные gaps, зависимости и конкретные предположения по §11, которые нужно проверить до интеграции.
-- [ ] В конце сообщить готовность к интеграции; не утверждать, что прошёл workspace или VM gates.
-
-**Критерий готовности Side A:** профиль реализован целиком в пределах спецификации; vectors проходят; invalid inputs и budget exhaustion различаются; crate изолирован и воспроизводимо тестируется по собственному lockfile. Интеграцию в общий workspace, исправление конфликтов и VM conformance выполняет MAIN.
+- Текущий код находится в `crates/router-json-schema/`; root workspace manifests уже обновлены коммитом `4f3dfc7`.
+- `crates/router-json-schema/fuzz/target` и artifacts являются генерируемыми/игнорируемыми; corpus seeds отслеживаются.
+- Любые новые нормативные решения — только через спецификацию/profile, а не через этот план.
