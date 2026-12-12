@@ -5,6 +5,7 @@ edition = "2024"
 rust-version = "1.85"
 
 [dependencies]
+router-protocol = { path = "../router-protocol" }
 serde = { version = "1", features = ["derive"] }
 
 [dev-dependencies]

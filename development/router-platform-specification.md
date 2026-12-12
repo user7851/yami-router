@@ -30,6 +30,20 @@
 5. **Configuration:** validated immutable generations, module definitions, routes, model settings, resource/delivery policy и credential references.
 6. **SDK/conformance:** protobuf generated bindings plus language-neutral semantic fixtures. SDK удобен, но не источник истины.
 
+### 2.1 Reuse of public GitHub code
+
+Ядро и router не используют чужие библиотеки, SDK, framework или готовые программы как runtime-компоненты и не делегируют им реализацию подсистем. Для сокращения объёма собственной разработки команда исследует зрелые реализации на GitHub и может переносить подходящие крупные алгоритмы или согласованные фрагменты кода внутрь собственных модулей, адаптируя их к этому контракту, угрозам, Rust toolchain и стилю проекта. Заимствованный код становится частью поддерживаемой реализации проекта, а не внешним runtime.
+
+Для каждого переноса до интеграции необходимо:
+
+1. Зафиксировать исходный repository, URL на конкретный commit/tag и пути файлов/символов; проверить актуальную лицензию, copyright notices, обязательную атрибуцию и совместимость лицензии с проектом. Сохранить требуемые notices и вести provenance рядом с кодом или в реестре заимствований.
+2. Описать переносимый объём, причину выбора, рассмотренные альтернативы и локальные изменения. Не копировать код, если его лицензия неизвестна/несовместима либо происхождение нельзя надёжно установить.
+3. Удалить ненужные зависимости, глобальные состояния, I/O и платформенные предположения; адаптировать интерфейсы, ошибки, лимиты и ownership к собственным подсистемам. Переносимый фрагмент не может ослаблять нормативную семантику.
+4. Добавить собственные unit/property/golden/conformance tests, включая граничные и adversarial cases; отдельно сверить поведение с данным контрактом. Прошедшие тесты источника не заменяют проверки в проекте.
+5. Зафиксировать upstream revision и процедуру повторного сравнения/обновления. Команда отвечает за сопровождение скопированного кода и за исправления безопасности.
+
+Инструменты, запускаемые только при разработке или сборке (например, protobuf code generators), не являются runtime-компонентами; их версии должны быть закреплены, воспроизводимы и не должны менять семантику. Generated bindings являются выходом генерации собственного IDL, а не заменой собственному контракту. Любое исключение, при котором сторонний runtime crate или программа поставляется/запускается вместе с router, требует отдельного явного решения, описанного в `development/github-code-reuse-policy.md`.
+
 Модуль решает: какие операции вызвать, в каком порядке, какие ветви выбрать, как интерпретировать частичный результат и когда повторять логический шаг. Router решает: допустим ли запрос, как вызвать целевую operation, как ограничить/коррелировать исполнение и как сообщить outcome. Ни одно module-originated request/event не запускает модель или новый runtime неявно.
 
 ## 3. Базовый протокольный профиль
@@ -42,7 +56,7 @@
 - **Payload schema:** JSON Schema Draft 2020-12 subset, profile ID `router-json-schema-1`; schemas доставляются в descriptor, ограничены размером/глубиной/числом узлов; `$ref` только локальные внутри descriptor. Числа используют IEEE-754 binary64 semantics согласованно с JCS digest; overflow, nonzero underflow, unsafe integer-valued values и exponent magnitude > 10,000 отклоняются. Network/file fetch, coercion и implicit defaults запрещены. Неподдерживаемые keywords запрещены при handshake. Схема должна явно задавать unknown/additional fields policy. См. нормативные числовые и equality rules в `payload-schema-profile.md`.
 - **Media:** bounded inline content только для малых данных; большие объекты — через transfer RPC с потоком bounded chunks, sequence, length/digest, explicit finish/abort. Live media — отдельный negotiated profile, не обязательная часть базового unary profile.
 
-Protobuf описывает стабильный control envelope и generic JSON payload bytes + schema identity/digest; domain-specific operations не требуют изменения Rust/protobuf. Codegen не обязателен для автора operation, но generated SDK рекомендуемый. До первой production поставки необходимо провести короткую feasibility-проверку UDS/TLS в выбранных SDK; при провале — не менять семантику, а вынести binding alternative в отдельную версию спецификации и зафиксировать причину.
+Protobuf описывает стабильный control envelope и generic JSON payload bytes + schema identity/digest; domain-specific operations не требуют изменения Rust/protobuf. Codegen не обязателен для автора operation, но generated bindings/SDK для авторов внешних модулей рекомендуются. Router реализует собственный runtime; проверки совместимости выполняются с двумя независимыми non-Rust module implementations и не означают использование стороннего Rust SDK внутри ядра/router. До первой production поставки необходимо провести feasibility-проверку UDS/TLS и bindings; при невыполнимости — не менять семантику молча, а вынести альтернативу в отдельную версию спецификации и зафиксировать причину.
 
 ### 3.2 Service surface (семантический набор RPC)
 

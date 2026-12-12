@@ -181,11 +181,26 @@ pub enum ExecutionKnowledge {
     NotApplicable,
 }
 
+#[derive(Clone, Debug, Eq, PartialEq, Serialize, Deserialize)]
+pub struct PayloadDigest {
+    pub algorithm: String,
+    pub value: Vec<u8>,
+}
+
+#[derive(Clone, Debug, Eq, PartialEq, Serialize, Deserialize)]
+pub struct JsonPayload {
+    pub utf8_json: Vec<u8>,
+    pub schema_id: String,
+    pub schema_profile: String,
+    pub schema_digest: Option<PayloadDigest>,
+}
+
 #[derive(Clone, Debug, Eq, PartialEq, Serialize)]
 pub struct TerminalOutcome {
     pub outcome: OutcomeKind,
     pub cause: Option<CauseCategory>,
     pub execution: ExecutionKnowledge,
+    pub result: Option<JsonPayload>,
     pub safe_message: Option<String>,
     pub diagnostic_id: Option<OpaqueId>,
     pub retry_hint: bool,
@@ -203,6 +218,7 @@ impl<'de> Deserialize<'de> for TerminalOutcome {
             outcome: OutcomeKind,
             cause: Option<CauseCategory>,
             execution: ExecutionKnowledge,
+            result: Option<JsonPayload>,
             safe_message: Option<String>,
             diagnostic_id: Option<OpaqueId>,
             retry_hint: bool,
@@ -215,6 +231,7 @@ impl<'de> Deserialize<'de> for TerminalOutcome {
             outcome: fields.outcome,
             cause: fields.cause,
             execution: fields.execution,
+            result: fields.result,
             safe_message: fields.safe_message,
             diagnostic_id: fields.diagnostic_id,
             retry_hint: fields.retry_hint,
@@ -228,14 +245,8 @@ impl<'de> Deserialize<'de> for TerminalOutcome {
 
 impl TerminalOutcome {
     pub fn validate(&self) -> Result<(), TerminalOutcomeError> {
-        match (self.outcome, self.cause, self.execution) {
-            (OutcomeKind::Succeeded, None, ExecutionKnowledge::Completed) => Ok(()),
-            (OutcomeKind::Succeeded, _, _) => Err(TerminalOutcomeError::InvalidSuccess),
-            (OutcomeKind::Unknown, Some(_), ExecutionKnowledge::PossiblyStarted) => Ok(()),
-            (OutcomeKind::Unknown, _, _) => Err(TerminalOutcomeError::InvalidUnknown),
-            (_, Some(_), _) => Ok(()),
-            (_, None, _) => Err(TerminalOutcomeError::MissingCause),
-        }
+        outcome::validate_outcome(self.outcome, self.cause, self.execution)
+            .map_err(TerminalOutcomeError::from)
     }
 }
 
@@ -244,6 +255,7 @@ pub enum TerminalOutcomeError {
     InvalidSuccess,
     InvalidUnknown,
     MissingCause,
+    InvalidExecutionKnowledge,
 }
 
 impl fmt::Display for TerminalOutcomeError {
@@ -253,13 +265,50 @@ impl fmt::Display for TerminalOutcomeError {
             Self::InvalidUnknown => {
                 "unknown outcome requires a cause and possibly_started execution"
             }
-            Self::MissingCause => "non-success outcome requires a cause",
+            Self::MissingCause => "failed or cancelled outcome requires a cause",
+            Self::InvalidExecutionKnowledge => {
+                "execution knowledge is inconsistent with terminal outcome"
+            }
         };
         formatter.write_str(message)
     }
 }
 
 impl std::error::Error for TerminalOutcomeError {}
+
+mod outcome;
+pub use outcome::WireMappingError;
+
+mod invocation;
+pub use invocation::{
+    InvocationLifecycle, InvocationStage, InvocationTransitionError, TerminalDisposition,
+};
+
+mod version;
+pub use version::{ProtocolVersion, ProtocolVersionRange, VersionNegotiationError};
+
+mod descriptor;
+pub use descriptor::{
+    AcceptedDescriptor, DescriptorPolicy, DescriptorValidationError, ExtensionVersion,
+    ModuleDescriptor,
+};
+
+mod handshake;
+pub use handshake::{
+    HandshakeAck, HandshakeValidationError, ReadyError, ValidatedHandshake, validate_handshake,
+};
+
+impl From<outcome::ValidationError> for TerminalOutcomeError {
+    fn from(error: outcome::ValidationError) -> Self {
+        match error {
+            outcome::ValidationError::SuccessRequiresCompletedExecution => Self::InvalidSuccess,
+            outcome::ValidationError::KnownOutcomeRequiresCause => Self::MissingCause,
+            outcome::ValidationError::UnknownRequiresCauseAndPossibleExecution => {
+                Self::InvalidUnknown
+            }
+        }
+    }
+}
 
 #[cfg(test)]
 mod tests {
@@ -337,6 +386,7 @@ mod tests {
             outcome: OutcomeKind::Unknown,
             cause: Some(CauseCategory::TransportLost),
             execution: ExecutionKnowledge::PossiblyStarted,
+            result: None,
             safe_message: Some("connection lost".to_owned()),
             diagnostic_id: Some(OpaqueId::new("diag-1").unwrap()),
             retry_hint: false,
@@ -360,6 +410,7 @@ mod tests {
             outcome: OutcomeKind::Succeeded,
             cause: Some(CauseCategory::TransportLost),
             execution: ExecutionKnowledge::PossiblyStarted,
+            result: None,
             safe_message: None,
             diagnostic_id: None,
             retry_hint: true,
@@ -379,6 +430,7 @@ mod tests {
             outcome: OutcomeKind::Failed,
             cause: None,
             execution: ExecutionKnowledge::NotStarted,
+            result: None,
             safe_message: None,
             diagnostic_id: None,
             retry_hint: false,

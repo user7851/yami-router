@@ -1,0 +1,18 @@
+[package]
+name = "router-protocol"
+version = "0.1.0"
+edition = "2024"
+rust-version = "1.85"
+
+[dependencies]
+prost = "0.14"
+tonic = { version = "0.14", features = ["transport"] }
+tonic-prost = "0.14"
+
+[dev-dependencies]
+prost-types = "0.14"
+
+[build-dependencies]
+protoc-bin-vendored = "3"
+prost-build = "0.14"
+tonic-prost-build = "0.14"

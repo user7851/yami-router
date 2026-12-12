@@ -10,6 +10,7 @@
 - `development/IMPLEMENTATION-HANDOFF.md` — передача реализации.
 - `development/router-core-next-steps.md` — план следующих шагов.
 - `development/router-contract-decisions.md` — реестр принятых решений.
+- `development/github-code-reuse-policy.md` — правила поиска, проверки лицензий/provenance и переноса исходного кода с GitHub внутрь собственных компонентов (без runtime-зависимости от чужих библиотек).
 
 ## Архив прежней реализации
 

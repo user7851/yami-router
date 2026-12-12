@@ -31,17 +31,18 @@
 - Base event profile volatile accepted; durable profile, live media, live config reload and quorum join are future named/versioned profiles.
 - Base join primitives `all` and `any`; no router-owned workflow graph.
 - Standard logs exclude payload and secrets by default.
+- Чужие программы, SDK, framework и библиотеки не встраиваются в ядро/router как runtime components. Код GitHub разрешено исследовать и выборочно переносить внутрь проекта после license/provenance review, адаптации к контракту и собственных tests. Следовать `development/github-code-reuse-policy.md`; никакой runtime dependency не подразумевается.
 - Defaults and limits are in §11 of normative spec and can only be changed through explicit validated config.
 
 ## Проверки во время реализации
 
 Архитектурная документация задаёт целевую систему и контракт; перечисленные ниже проверки — задачи реализации, а не предварительное условие для начала работы.
 
-1. Установить/зафиксировать `protoc` и gRPC codegen toolchain, скомпилировать `router_module.proto`, проверить generated bindings и правила резервирования field/enum values.
-2. В выбранных Rust и двух non-Rust SDK проверить interoperable UDS и remote TLS, hostname verification, token metadata, multiplexing, cancellation и flow control.
+1. Установить/зафиксировать `protoc` и gRPC codegen toolchain, скомпилировать собственный `router_module.proto`, проверить generated bindings и правила резервирования field/enum values. Codegen — build-time tool, не runtime dependency.
+2. Реализовать собственные transport bindings и проверить их совместимость с двумя независимыми non-Rust module implementations; не основывать Router runtime на чужом Rust SDK. Исследование GitHub-кода и возможный перенос алгоритмов/фрагментов проходят по `development/github-code-reuse-policy.md`.
 3. Проверить Linux child process tree termination, включая descendants/orphans и socket cleanup.
-4. Сверить Rust-валидатор и два независимых валидатора `router-json-schema-1` по общим golden-векторам; согласованность accept/reject и границ — тестируемое требование.
-5. Создать semantic fixture runner с детерминированным управлением race points; проверять side-effect counts и допустимые unknown outcomes.
+4. Сверить собственный валидатор и два независимых валидатора `router-json-schema-1` по общим golden-векторам; согласованность accept/reject и границ — тестируемое требование.
+5. Создать собственный semantic fixture runner с детерминированным управлением race points; проверять side-effect counts и допустимые unknown outcomes.
 6. Провести base-profile interoperability с non-Rust mock/reference modules.
 
 Если проверка выявит несовместимость или невозможное требование, описать reproducer и предложить versioned change, сохраняя архитектурную семантику. Не менять контракт молча.
@@ -50,7 +51,7 @@
 
 1. Protobuf generated crate and semantic types/errors/ID validation.
 2. Strict config parser/merge/validation and deterministic route authorization.
-3. Module process manager + gRPC UDS/remote TLS channel + handshake/generation lifecycle.
+3. Собственные module process manager + gRPC UDS/remote TLS channel + handshake/generation lifecycle; изучать upstream-код и переносить подходящие фрагменты только по `development/github-code-reuse-policy.md`.
 4. Invocation correlation, streams, cancellation/deadline state machine and conformance harness.
 5. Runtime/task manager, direct routes, child lifecycle and bounded branch/join primitives.
 6. Model core/adapters and explicit action handoff.
