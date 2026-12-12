@@ -1,0 +1,20 @@
+[package]
+name = "router-transport"
+version = "0.1.0"
+edition = "2024"
+rust-version = "1.85"
+
+[dependencies]
+futures-core = "0.3"
+futures-util = "0.3"
+prost = "0.14"
+router-core = { path = "../router-core" }
+router-json-schema = { path = "../router-json-schema" }
+router-protocol = { path = "../router-protocol" }
+tokio = { version = "1", features = ["sync", "macros", "rt"] }
+tokio-stream = "0.1"
+tonic = { version = "0.14", features = ["transport"] }
+
+[dev-dependencies]
+tokio = { version = "1", features = ["macros", "net", "rt-multi-thread", "sync", "time"] }
+tokio-stream = "0.1"

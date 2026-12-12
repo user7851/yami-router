@@ -15,7 +15,7 @@
 1. `development/router-platform-specification.md` §§8.1–8.3, 9, 11 — нормативные правила.
 2. `crates/router-config/src/lib.rs` и `tests/startup.rs` — существующий ограниченный typed seam и его доказанное поведение.
 3. `development/STARTUP-CONFIG-SCHEMA-QUESTIONS.md` — открытые решения о production grammar/API.
-4. `development/IMPLEMENTATION-PLAN-STARTUP-CONFIG.md` и `development/IMPLEMENTATION-PLAN-STARTUP-CONFIG-AUDIT.md` — состояние и проверенные ограничения.
+4. `development/IMPLEMENTATION-PLAN-STARTUP-CONFIG.md` — краткий ledger текущего config seam и его границ.
 5. `development/IMPLEMENTATION-PLAN.md` — общая очередь.
 
 ## Нормативные инварианты

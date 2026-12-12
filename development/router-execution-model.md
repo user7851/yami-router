@@ -1,6 +1,6 @@
 # Общая модель исполнения роутера
 
-**Статус:** проект спецификации. Это попытка собрать общий control flow между launcher, router, runtime, внешними модулями и model core. Конкретный wire format и конфигурационный синтаксис здесь не задаются.
+**Статус:** историческое проектное предложение, частично заменённое нормативной `router-platform-specification.md` и решениями D-047–D-049. Отдельный долгоживущий Router process и Router-owned/model-core loop, описанные ниже, не являются целевым deployment: Router/Core загружается in-process host-программой; orchestration/model loop принадлежат host. Сохранять этот файл только как rationale; не использовать его как implementation plan при конфликте.
 
 ## 1. Цель и граница
 

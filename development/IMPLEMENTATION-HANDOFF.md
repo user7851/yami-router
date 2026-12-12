@@ -4,7 +4,7 @@
 
 ## Цель
 
-Реализовать Rust Router/Core по `development/router-platform-specification.md`: собственное ядро и собственные runtime-компоненты; внешние модули работают отдельными процессами или configured remote endpoints по опубликованному контракту. Использовать зрелые проекты GitHub как источник кода для сокращения крупных объёмов реализации: изучать, проверять лицензию/provenance и переносить подходящие алгоритмы/блоки внутрь собственных компонентов. Не подключать чужие SDK, библиотеки, frameworks или программы как runtime-компоненты. Следовать `development/github-code-reuse-policy.md`.
+Реализовать Rust Router/Core по `development/router-platform-specification.md` как native library в Python package, работающую in-process; внешние модули работают отдельными процессами или configured remote endpoints по опубликованному контракту. Bundled сторонние runtime-библиотеки допустимы в границах D-049 и `development/github-code-reuse-policy.md`; зрелые библиотеки можно использовать, когда это ускоряет функциональный путь и не нарушает контракт или ownership. Отдельно запускаемый обязательный Router daemon/service не нужен.
 
 ## Источники истины
 
@@ -18,20 +18,20 @@
 
 ## Подтверждённые границы
 
-- Rust ядро и router; внешние modules — отдельные процессы на разных языках либо заранее настроенные remote endpoints.
-- Local process profile: Linux. Remote module: router инициирует соединение к configured endpoint с TLS и operator token; registration/discovery не поддерживаются.
-- Router предоставляет execution/reliability primitives; предметную логику и workflow orchestration реализуют modules. В router нет domain workflow DSL/engine.
-- Прямые module routes не вызывают модель автоматически. Model adapters — собственные сменные Rust-компоненты; Model Core владеет model loop и action handoff.
-- Base profile: clean failure при router crash, без resume/replay; volatile runtime/task/event state; no exactly-once claim.
+- Rust Router/Core поставляется как native library внутри Python package и вызывается in-process через async Python API; отдельный Router daemon/service не требуется. Host владеет instance lifecycle, сценарием, выбором модели/provider, model loop, prompt/context и обработкой ошибок.
+- Router предоставляет асинхронные execution/reliability primitives; один host может вести несколько изолированных runtime. Модули — отдельные процессы на разных языках либо заранее настроенные remote endpoints.
+- MCP — optional external module, адаптирующий MCP servers в обычные operations общего module contract; MCP-specific protocol/discovery/routing отсутствует в Router. Host logic/context components формируют каталог и prompt.
+- Local module process profile: Linux. Router instance инициирует соединение к remote endpoint с TLS/operator token; registration/discovery не поддерживаются.
+- При закрытии host/native instance volatile work прекращается без resume/replay; exactly-once side effects не обещаются.
 - Sandbox не является требованием текущей доверенной среды; это не отменяет process lifecycle и resource limits.
 - Обычные логи не содержат payload/secrets по умолчанию.
-- Сторонний код разрешено исследовать и переносить только с проверкой лицензии/provenance, адаптацией к контракту и собственными тестами. Закреплённые build-time code generators допустимы отдельно; runtime dependency не подразумевается.
+- Для первой поставки целимся в Linux. Сторонние runtime-библиотеки по возможности собираются в native/Python package; не добавлять обязательные загрузки во время работы или отдельный Router service. Сохранять notices, когда этого требует лицензия; формальные SBOM/provenance процессы и security SLA не являются обязательными gates для личного проекта.
 
 ## Текущее состояние реализации
 
-Последнее проверенное состояние репозитория — `main`, `HEAD 4f3dfc7` (`Add router core schema and config foundations`), на 11 коммитов впереди `origin/main`. Это фактический baseline для продолжения, но перед работой повторно проверить `git status` и историю. Пользовательский untracked `opencode.jsonc` не менять.
+Ранее описанный baseline устарел относительно текущей незакоммиченной работы. Перед продолжением сверять `git status`, `git log` и фактический workspace; не выводить состояние ветки/проверок из этого документа без повторной проверки. Пользовательский untracked `opencode.jsonc` не менять.
 
-В workspace присутствуют четыре crates: `router-core`, `router-protocol`, `router-json-schema`, `router-config`.
+Workspace содержит semantic crates (`router-core`, `router-protocol`, `router-json-schema`, `router-config`) и незавершённый `router-transport` slice; наличие crate не означает production-ready runtime.
 
 ### Уже реализовано
 
@@ -51,9 +51,9 @@
 - JSON Schema подключён в `router-core` на semantic API уровне: admission controller проверяет заголовки protobuf Ack/Ready frames, выполняет schema/descriptor/protocol admission и принимает Ready только с тем же generation. После Ready pure validators сверяют runtime envelopes; `ConnectRuntime` диспетчеризует ограниченные correlated server invocation lifecycle/event/terminal frames и валидирует JSON output/event до enqueue. Invocation-local sequence/event/schema failures дают корректный terminal, не закрывая gate; malformed envelope/correlation и connection state ошибки закрывают gate. Это всё ещё не сетевой stream handler, framing/I/O, bounded sink/backpressure или полная обработка всех body families.
 - `router-config` не имеет утверждённой production file grammar/schema; не читает файлы/env, не разрешает credentials, не запускает процессы и не публикует config generations.
 - Invocation lifecycle semantic primitive реализует deterministic monotonic deadline/cancellation-grace transition, first-terminal immutability и per-invocation bounded event FIFO; `ConnectRuntime` выдаёт lifecycle/terminal updates на cancel/deadline/grace, отображает stream overflow в `failed + resource_exhausted + possibly_started`, а call-level protocol/schema validation failures — в `failed + protocol_error/resource_exhausted + possibly_started`. Нет async timer/scheduler, реальной transport cancellation/flow control, cross-call fairness/global quotas или concurrent transport owner; это не end-to-end pipeline.
-- Нет router-owned routing table/runtime/task/child manager, branch execution/join `all`/`any`, volatile event delivery, transfer data plane, model core/provider adapters, action authorization pipeline или observability runtime.
+- Нет router-owned routing table/runtime/task/child manager, branch execution/join `all`/`any`, volatile event delivery, transfer data plane, native Python binding/packaging или observability runtime. Model Core/provider adapters/action authorization pipeline не входят в новую архитектуру и не должны реализовываться в Router.
 - Нет двух независимых non-Rust modules, cross-language end-to-end conformance, Linux/VM gate интегрированного состояния или production sign-off.
-- MCP client/adapter ещё не реализован. Если MCP входит в целевой scope, реализовать собственный MCP integration по протоколу; GitHub-реализации можно использовать как источники кода по reuse policy, а не подключать SDK как router runtime.
+- MCP module ещё не реализован и остаётся необязательным отдельным компонентом; его можно планировать после базового Router/Python integration. Он не добавляет MCP-зависимостей или MCP-ветвей в Router.
 
 ## Проверки известного baseline
 
@@ -63,26 +63,26 @@
 
 ## Ближайшая очередь
 
-Приоритеты MAIN находятся в `development/IMPLEMENTATION-PLAN.md`; актуальные технические шаги:
+Приоритеты MAIN находятся в `development/IMPLEMENTATION-PLAN.md`. Новая архитектура меняет будущую интеграцию и packaging, но не требует переписывать уже реализованные semantic crates. Актуальные технические шаги:
 
 1. **Connect/runtime semantic slice.** Pure controller проверяет initial Ack/Ready, schema/generation admission, runtime client/server envelopes; `ConnectRuntime` dispatch-ит correlated server `Accepted`/`Started`/`OperationEvent`/`Terminal`, invocation lifecycle и ordered event sequence с schema validation JSON output/event. Unsupported body family возвращает explicit error; invalid runtime body/state закрывает gate. Следом: Connect stream I/O, client egress/correlation routing, bounded queues/sinks, остальной body dispatch и Linux process/UDS; end-to-end не заявлять до transport/runtime integration.
 2. **Configuration/startup admission module.** Активный план: `development/IMPLEMENTATION-PLAN-CONFIGURATION-STARTUP.md`; матрица требований/API/gaps: `development/CONFIGURATION-STARTUP-REQUIREMENTS-MATRIX.md`. Завершены audit, read-only snapshot getters и первый typed descriptor/admission seam: snapshot строит per-module `DescriptorPolicy`/`ConnectAdmission`, а post-handshake validation проверяет identity/allowlist/route target capability. `ServingStartup` bundle добавлен и на финальном diff пройдены `router-core` (61) и `router-config` (20) профильные tests, workspace tests (все прошли, один ignored JSON-schema corpus test), fmt, Clippy `-D warnings` и diff check. `ServingStartup` теперь создаётся из snapshot + caller-supplied отдельного config-generation ID + точного набора Ready module generations после проверки identity/capability/route capability. Добавлен `PinnedExecution` lifetime/value seam поверх published bundle: он фиксирует invocation, config ID, snapshot и module generation Arcs. Generic `start_serving` с injected adapter и fake coverage реализован: preflight → sequential module admission → Ready fleet publication; partial failure вызывает cleanup. После текущего расширения route pin/schema admission прошли `router-config` (25), `router-core` (61), workspace tests (один существующий ignored JSON-schema corpus test), fmt, Clippy `-D warnings` и diff check; Linux/VM gate не запускался. `ServingStartup::admit_invocation` создаёт route-specific `PinnedRouteExecution` только для configured route с admitted target capability и input/output schemas; pin удерживает точные config/snapshot/module generation. Следующий шаг — подключить этот admission к router-owned dispatch gate, которого в текущем workspace ещё нет; process/transport lifecycle остаётся вне pure config crate. Presence operation input/output schemas проверяется у admitted generation, но operation version/media compatibility требует утверждённых contract fields и не выводится молча. Production file format, endpoint/process/TLS policy и secret provider остаются decision gates; не фиксировать их реализацией без согласования.
-3. **Собственный transport/process vertical slice.** Сначала Linux child + UDS + readiness/handshake + process cleanup; затем remote TLS/TCP с hostname/certificate verification и token policy. До реализации определить seams и bounded backpressure. Использование/перенос upstream-кода — только с provenance/license review и локальными тестами по reuse policy.
+3. **Connect/runtime integration.** Завершить активный transport slice, затем связать config route admission с фактическим dispatch gate. По необходимости добавить Linux process/UDS, shutdown и remote TLS; не строить инфраструктуру заранее, если текущему рабочему сценарию она не нужна. Повторно использовать подходящие библиотеки по краткой reuse policy.
 4. **Полная invocation pipeline.** Чистые timing/cancellation grace, consumer-visible lifecycle updates, per-call bounded FIFO и overflow/protocol validation → invocation terminal реализованы локально; остаются cross-call fair scheduling/global quotas, transport cancellation/flow control и подключение к Connect stream handler. No replay после possible dispatch остаётся обязательным.
 5. **Runtime и routing.** Startup side effects после полной config validation; explicit route authorization, runtime/task/child handles, quotas, branch primitives `all`/`any`, failure/cancel/expiry semantics.
-6. **Данные и модель.** Volatile event acceptance, bounded transfer/digest/expiry/backpressure; собственный Model Core и adapter seams с explicit per-turn action allowlist; secret-safe diagnostics/observability.
-7. **Production/interoperability checkpoint.** Два независимых non-Rust module clients, language-neutral golden fixtures, UDS/TLS/process-tree/fault-injection checks и общий fmt/test/Clippy gate. Linux/VM validation остаётся обязательной перед заявлением готовности.
+6. **Data plane и observability.** Volatile event acceptance, bounded transfer/digest/expiry/backpressure, secret-safe diagnostics/observability. Не реализовывать Model Core/provider adapters: model/provider loop и prompt/context принадлежат host logic.
+7. **Python/native binding и packaging.** Спроектировать Rust library boundary, Python async API, event/status delivery, cancellation/shutdown, instance isolation/resource ownership, panic boundary и bundled dependency policy; затем добавить package build matrix и host integration tests.
+8. **Рабочий Linux checkpoint.** Собрать и пройти основной пользовательский сценарий через Python host → in-process native Router → module; добавить package/build и интеграционные проверки, нужные для этой поставки. Расширенную interoperability/fault matrix делать по мере появления соответствующих потребностей, не задерживая базовый рабочий продукт.
 
 Расширенные исчерпывающие schema matrices и длительные fuzz/conformance кампании отмечены как отдельные follow-up в профильных планах; не смешивать их статус с текущим runtime gap и не объявлять полную conformance без evidence.
 
 ## Проверка и рабочие ограничения для следующей сессии
 
 1. Начать с `git status -sb`, `git log -1 --oneline` и сверки фактического дерева; сохранять все текущие изменения. Не менять пользовательский `opencode.jsonc`.
-2. Не коммитить/не пушить, не менять VM/Settings и не использовать чужие worktrees без отдельного поручения пользователя.
-3. Перед переносом кода GitHub оформить карточку `development/code-provenance/` по `development/github-code-reuse-policy.md`: immutable upstream revision, точные файлы/символы, лицензия/notices, адаптация, исключённые части, собственные тесты и сопровождение.
-4. Не менять протокольную семантику молча. При воспроизводимом противоречии подготовить конкретный versioned change proposal.
-5. На каждом законченном блоке запускать подходящие минимальные тесты; перед интеграционным/Linux checkpoint повторить workspace fmt/test/Clippy и `git diff --check`.
+2. Не менять пользовательский `opencode.jsonc`.
+3. Не менять протокольную семантику молча. При воспроизводимом противоречии зафиксировать нужное изменение.
+4. Запускать релевантные проверки для изменённого блока; не запускать тяжёлые кампании без конкретной причины.
 
 ## Первое действие следующей сессии
 
-Начать следующий крупный модуль по `development/IMPLEMENTATION-PLAN-CONFIGURATION-STARTUP.md`: сначала сверить нормативные требования и существующий `router-config`, затем реализовывать только согласованные pure config/generation/startup admission seams. Не выбирать молча file format, endpoint/process/TLS policy или secret provider. Connect transport и Linux/VM process vertical slice остаются последующими отдельными блоками; не заявлять их готовность.
+Сначала сверить `git status -sb`, последний commit и текущий diff, затем продолжить активный bounded Connect transport slice по `development/IMPLEMENTATION-PLAN-CONNECT-TRANSPORT.md`. Не считать этот slice завершённым: проверить оставшиеся DoD пункты в его таблице и выбранный следующий шаг по текущему коду. Не менять пользовательский `opencode.jsonc`. После transport/config reconciliation планировать Linux UDS/process и remote TLS, затем Python/native binding/package work; не реализовывать Model Core/provider adapters в Router и не заявлять production readiness без Linux/VM и interoperability gates.

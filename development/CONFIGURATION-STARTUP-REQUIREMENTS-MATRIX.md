@@ -1,6 +1,6 @@
 # Configuration/startup requirements audit matrix
 
-Audit basis: `router-platform-specification.md` §§8.1–8.3, 9, 11; current `crates/router-config` typed seam; `IMPLEMENTATION-PLAN-STARTUP-CONFIG-AUDIT.md`. This records code/test observations only; it does not approve the current JSON test encoding as a production format.
+Audit basis: `router-platform-specification.md` §§8.1–8.3, 9, 11; current `crates/router-config` typed seam; `IMPLEMENTATION-PLAN-CONFIGURATION-STARTUP.md`. This records code/test observations only; it does not approve the current JSON test encoding as a production format.
 
 | Requirement / area | Existing API and evidence | Gap / classification |
 |---|---|---|

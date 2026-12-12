@@ -250,6 +250,42 @@ impl ConnectRuntime {
         Ok(update)
     }
 
+    pub fn fail_active_invocations_transport_lost(&mut self) -> Vec<InvocationUpdate> {
+        let mut updates = Vec::new();
+        for (invocation_id, tracked) in &mut self.invocations {
+            if tracked.lifecycle.terminal().is_some()
+                || !matches!(
+                    tracked.lifecycle.stage(),
+                    InvocationStage::Dispatched
+                        | InvocationStage::Accepted
+                        | InvocationStage::Running
+                )
+            {
+                continue;
+            }
+            let outcome = TerminalOutcome {
+                outcome: crate::OutcomeKind::Unknown,
+                cause: Some(crate::CauseCategory::TransportLost),
+                execution: crate::ExecutionKnowledge::PossiblyStarted,
+                result: None,
+                safe_message: None,
+                diagnostic_id: None,
+                retry_hint: false,
+                target_code_namespace: None,
+                target_code: None,
+            };
+            if tracked.lifecycle.finish(outcome.clone()).is_ok() {
+                updates.push(InvocationUpdate::Terminal {
+                    invocation_id: invocation_id.clone(),
+                    outcome,
+                    disposition: TerminalDisposition::Applied,
+                });
+            }
+        }
+        self.admission.fail();
+        updates
+    }
+
     pub fn fail_invocation_stream_overflow(
         &mut self,
         invocation_id: &InvocationId,

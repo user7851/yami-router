@@ -1,6 +1,6 @@
 # Конфигурация запуска роутера
 
-**Статус:** проект спецификации. Формат файла, имена CLI-флагов и нормативная схема ещё не выбраны. Документ описывает требуемую семантическую модель startup input; UI и другие внешние компоненты остаются за границей роутера.
+**Статус:** supporting proposal, подчинённый `router-platform-specification.md` §§8, 10 и D-048. Конфигурация применяется при создании in-process Router instance из host; model/provider settings и adapter selection принадлежат host и не входят в Router config. Формат файла и конкретный Python API остаются открытыми implementation decisions.
 
 ## 1. Назначение
 

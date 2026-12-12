@@ -1,6 +1,6 @@
 # Модель runtime роутера
 
-**Статус:** проект спецификации для согласования. Это не нормативный контракт: открытые решения перечислены в конце. Документ описывает runtime независимо от UI, сессий и прикладного значения слова «субагент».
+**Статус:** supporting design, подчинённый `router-platform-specification.md` и D-048. Runtime semantics (изоляция, concurrency, correlation, cancellation, budgets) остаются релевантны; формулировки process-scoped и model-adapter selection следует читать как instance-scoped и host-owned соответственно. Отдельный Router daemon и Router-owned model loop не предполагаются. Открытые решения этого документа не переоткрывают подтверждённые решения.
 
 ## 1. Назначение и термины
 
