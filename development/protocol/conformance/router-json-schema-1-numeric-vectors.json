@@ -1,0 +1,79 @@
+{
+  "profile": "router-json-schema-1",
+  "numericVectors": [
+    {
+      "id": "equivalent-binary64-rounding",
+      "tokens": ["333333333.33333329", "333333333.3333333"],
+      "accept": true,
+      "sameValue": true
+    },
+    {
+      "id": "adjacent-binary64-values-differ",
+      "tokens": ["333333333.3333333", "333333333.3333334"],
+      "accept": true,
+      "sameValue": false
+    },
+    {
+      "id": "equivalent-integer-spellings",
+      "tokens": ["1", "1.0", "1e0"],
+      "accept": true,
+      "sameValue": true
+    },
+    {
+      "id": "negative-zero-normalizes",
+      "tokens": ["-0", "0", "-0.0"],
+      "accept": true,
+      "sameValue": true,
+      "canonical": "0"
+    },
+    {
+      "id": "safe-integer-upper-bound",
+      "tokens": ["9007199254740991"],
+      "accept": true
+    },
+    {
+      "id": "safe-integer-lower-bound",
+      "tokens": ["-9007199254740991"],
+      "accept": true
+    },
+    {
+      "id": "unsafe-integer-upper",
+      "tokens": ["9007199254740992"],
+      "accept": false,
+      "reason": "unsafe_integer"
+    },
+    {
+      "id": "non-finite-overflow",
+      "tokens": ["1e309", "1e9999"],
+      "accept": false,
+      "reason": "non_finite"
+    },
+    {
+      "id": "nonzero-underflow-to-zero",
+      "tokens": ["1e-9999", "-1e-9999"],
+      "accept": false,
+      "reason": "underflow_to_zero"
+    },
+    {
+      "id": "nonzero-subnormal-is-accepted",
+      "tokens": ["5e-324"],
+      "accept": true
+    },
+    {
+      "id": "exponent-lexical-limit-is-accepted",
+      "tokens": ["1e10000", "1e-10000"],
+      "accept": false,
+      "exponentMagnitudeAccepted": true,
+      "numericAccepted": false,
+      "reason": "non_finite_or_underflow_to_zero"
+    },
+    {
+      "id": "exponent-lexical-limit-exceeded",
+      "tokens": ["1e10001", "1e-10001"],
+      "accept": false,
+      "exponentMagnitudeAccepted": false,
+      "numericAccepted": false,
+      "reason": "exponent_limit"
+    }
+  ]
+}

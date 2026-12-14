@@ -1,0 +1,42 @@
+[
+  {
+    "name": "deadline_before_dispatch",
+    "outcome": "failed",
+    "cause": "deadline",
+    "execution": "not_started",
+    "retry_hint": false,
+    "automatic_retry": false
+  },
+  {
+    "name": "transport_loss_after_possible_dispatch",
+    "outcome": "unknown",
+    "cause": "transport_lost",
+    "execution": "possibly_started",
+    "retry_hint": true,
+    "automatic_retry": false
+  },
+  {
+    "name": "target_terminal_error",
+    "outcome": "failed",
+    "cause": "module_error",
+    "execution": "completed",
+    "retry_hint": false,
+    "automatic_retry": false
+  },
+  {
+    "name": "confirmed_cancellation_after_dispatch",
+    "outcome": "cancelled",
+    "cause": "deadline",
+    "execution": "possibly_started",
+    "retry_hint": false,
+    "automatic_retry": false
+  },
+  {
+    "name": "unknown_outcome_never_retries_automatically",
+    "outcome": "unknown",
+    "cause": "deadline",
+    "execution": "possibly_started",
+    "retry_hint": true,
+    "automatic_retry": false
+  }
+]

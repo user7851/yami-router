@@ -1,0 +1,4 @@
+[workspace]
+resolver = "2"
+exclude = ["crates/router-process"]
+members = ["crates/router-core", "crates/router-protocol", "crates/router-json-schema", "crates/router-config", "crates/router-transport", "crates/router-transfer", "crates/router-connector", "crates/router-python", "crates/router-runtime", "crates/yami-router"]

@@ -1,0 +1,17 @@
+{
+  "modules": [
+    {
+      "operation": "add",
+      "definition": {
+        "id": "remote-worker",
+        "connection": {
+          "kind": "remote",
+          "endpoint": "https://worker.example:8443",
+          "credential_ref": "operator/worker-token"
+        },
+        "allowed_capabilities": ["summarize"]
+      }
+    }
+  ],
+  "routes": []
+}

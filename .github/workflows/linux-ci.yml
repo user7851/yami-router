@@ -1,0 +1,57 @@
+name: Linux standalone profile
+
+on:
+  push:
+    branches: [main]
+  workflow_dispatch:
+
+permissions:
+  contents: read
+
+jobs:
+  standalone:
+    runs-on: ubuntu-24.04
+    timeout-minutes: 15
+    env:
+      CARGO_BUILD_JOBS: '1'
+    defaults:
+      run:
+        shell: bash
+    steps:
+      - uses: actions/checkout@d23441a48e516b6c34aea4fa41551a30e30af803 # v6.1.0
+        with:
+          persist-credentials: false
+      - uses: actions/setup-python@ece7cb06caefa5fff74198d8649806c4678c61a1 # v6.3.0
+        with:
+          python-version: '3.14'
+      - name: Install Python profile and test runner
+        run: python -m pip install '.[tools]' pytest
+      - name: Create isolated Cargo target directory
+        run: |
+          target_dir=$(mktemp -d "$RUNNER_TEMP/yami-cargo-target.XXXXXXXXXX")
+          printf 'CARGO_TARGET_DIR=%s\n' "$target_dir" >> "$GITHUB_ENV"
+      - name: Build and test standalone router
+        run: |
+          rustup toolchain install --no-self-update
+          cargo build --locked -p yami-router
+          cargo test --locked -p yami-router
+      - name: Smoke-test the built router
+        run: python python/smoke_router.py "$CARGO_TARGET_DIR/debug/yami-router"
+      - name: Smoke-test router reconnect
+        run: python python/smoke_reconnect.py "$CARGO_TARGET_DIR/debug/yami-router"
+      - name: Test the standalone Python profile
+        run: >-
+          python -m pytest -q
+          python/tests/test_first_turn.py
+          python/tests/test_first_turn_integration.py
+          python/tests/test_tools.py
+          python/tests/test_context.py
+          python/tests/test_router_client.py
+      - name: Smoke-test minimal and full first-turn profiles
+        run: python python/smoke_first_turn.py "$CARGO_TARGET_DIR/debug/yami-router"
+      - name: Remove isolated Cargo target directory
+        if: ${{ always() }}
+        run: |
+          if [[ "$CARGO_TARGET_DIR" == "$RUNNER_TEMP"/yami-cargo-target.* ]]; then
+            rm -rf -- "$CARGO_TARGET_DIR"
+          fi

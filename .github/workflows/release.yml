@@ -1,0 +1,48 @@
+name: Release Yami Router
+
+on:
+  push:
+    tags: ['v*']
+
+permissions:
+  contents: read
+
+jobs:
+  linux-x86_64:
+    runs-on: ubuntu-24.04
+    timeout-minutes: 20
+    permissions:
+      contents: write
+    steps:
+      - uses: actions/checkout@d23441a48e516b6c34aea4fa41551a30e30af803 # v6.1.0
+        with:
+          persist-credentials: false
+      - uses: actions/setup-python@ece7cb06caefa5fff74198d8649806c4678c61a1 # v6.3.0
+        with:
+          python-version: '3.14'
+      - name: Build and verify the release binary
+        run: |
+          rustup toolchain install --no-self-update
+          cargo build --release --locked -p yami-router
+          cargo test --locked -p yami-router
+          python -m pip install .
+          python python/smoke_router.py ./target/release/yami-router
+          python python/smoke_reconnect.py ./target/release/yami-router
+      - name: Package the binary, checksum, and client contract
+        run: |
+          mkdir -p dist/package
+          install -m 755 target/release/yami-router dist/package/yami-router
+          install -m 644 THIRD-PARTY-NOTICES.txt dist/package/
+          cp development/protocol/router_link.proto MODULE-GUIDE.md dist/
+          tar -C dist/package -czf dist/yami-router-linux-x86_64.tar.gz yami-router THIRD-PARTY-NOTICES.txt
+          cd dist
+          sha256sum yami-router-linux-x86_64.tar.gz > yami-router-linux-x86_64.tar.gz.sha256
+      - name: Publish to GitHub Releases
+        env:
+          GH_TOKEN: ${{ github.token }}
+        run: |
+          gh release create "$GITHUB_REF_NAME" \
+            dist/yami-router-linux-x86_64.tar.gz \
+            dist/yami-router-linux-x86_64.tar.gz.sha256 \
+            dist/router_link.proto dist/MODULE-GUIDE.md \
+            --verify-tag --title "Yami Router $GITHUB_REF_NAME" --generate-notes

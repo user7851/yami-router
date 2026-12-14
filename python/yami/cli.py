@@ -1,0 +1,173 @@
+"""Start a Linux router for the lifetime of this CLI process."""
+
+import argparse
+import asyncio
+from contextlib import aclosing, asynccontextmanager
+import json
+import os
+from pathlib import Path
+import secrets
+import signal
+import sys
+import tempfile
+import threading
+
+import grpc
+
+from .client import Peer, encode
+from .first_turn import RESPONSES
+from .first_turn_cli import FirstTurn, stdin_lines
+from .tools import CATALOG
+
+
+@asynccontextmanager
+async def launch(binary, journal, modules, *, subscriptions=()):
+    if sys.platform != "linux" or threading.current_thread() is not threading.main_thread():
+        raise RuntimeError("start yami-router from the main thread on Linux")
+    journal = Path(journal).resolve()
+    journal.parent.mkdir(parents=True, exist_ok=True)
+    with tempfile.TemporaryDirectory(prefix="yami-") as directory:
+        socket = str(Path(directory) / "router.sock")
+        if len(os.fsencode(socket)) >= 108:
+            raise ValueError("router socket path is too long; use a shorter TMPDIR")
+        token = secrets.token_hex(32)
+        bootstrap = encode({"socket": socket, "journal": str(journal), "owner": "cli",
+                            "token": token, "modules": modules}) + b"\n"
+        if len(bootstrap) > 256 * 1024:
+            raise ValueError("router bootstrap exceeds 256 KiB")
+        process = await asyncio.create_subprocess_exec(
+            os.fspath(binary), str(os.getpid()), stdin=asyncio.subprocess.PIPE,
+            stdout=asyncio.subprocess.PIPE, start_new_session=True,
+        )
+        try:
+            async with asyncio.timeout(5):
+                process.stdin.write(bootstrap)
+                await process.stdin.drain()
+                process.stdin.close()
+                if await process.stdout.readline() != b"ready\n":
+                    raise RuntimeError("router exited before startup completed")
+            async with Peer(socket, "cli", token, subscriptions=subscriptions) as peer:
+                yield peer
+        finally:
+            if process.stdin is not None:
+                process.stdin.close()
+            if process.returncode is None:
+                try:
+                    process.terminate()
+                except ProcessLookupError:
+                    pass
+            try:
+                await asyncio.wait_for(process.wait(), timeout=3)
+            except TimeoutError:
+                try:
+                    process.kill()
+                except ProcessLookupError:
+                    pass
+                await process.wait()
+
+
+async def _run(options, config):
+    if not isinstance(config, dict) or config.keys() - {"modules", "variables", "subscriptions", "first_turn"}:
+        raise ValueError("config accepts modules, variables, subscriptions and first_turn")
+    modules = config.get("modules", {})
+    variables = config.get("variables", {})
+    subscriptions = config.get("subscriptions", [])
+    if not isinstance(modules, dict) or not isinstance(variables, dict) or not isinstance(subscriptions, list):
+        raise ValueError("modules and variables must be objects; subscriptions must be a list")
+    demo = None
+    if "first_turn" in config:
+        model = config["first_turn"]
+        if not isinstance(model, str) or model not in modules:
+            raise ValueError("first_turn must name a configured model module")
+        demo = FirstTurn(model)
+        if "*" not in subscriptions and "first_turn.*" not in subscriptions:
+            subscriptions = [*subscriptions, *(kind for kind in RESPONSES if kind not in subscriptions)]
+    stopped = asyncio.Event()
+    loop = asyncio.get_running_loop()
+    for sig in (signal.SIGINT, signal.SIGTERM):
+        loop.add_signal_handler(sig, stopped.set)
+    try:
+        async with launch(options.router, options.journal, modules, subscriptions=subscriptions) as peer:
+            for name, value in variables.items():
+                result = await peer.set_variable(name, value, instance_lifetime=True)
+                if result.outcome != "accepted":
+                    raise RuntimeError(f"initial variable rejected: {result.reason}")
+            for participant in peer.snapshot.participants:
+                _show_participant(participant)
+            if demo is not None:
+                for variable in peer.snapshot.variables:
+                    _show_catalog(variable)
+            stop = asyncio.create_task(stopped.wait())
+            display = asyncio.create_task(_display(peer, demo))
+            tasks = [stop, display]
+            if demo is not None:
+                tasks.append(asyncio.create_task(_read_turns(peer, demo)))
+            try:
+                await asyncio.wait(tasks, return_when=asyncio.FIRST_COMPLETED)
+                if display.done():
+                    await display
+                    if not stopped.is_set():
+                        raise RuntimeError("router disconnected")
+                if demo is not None and tasks[-1].done():
+                    await tasks[-1]
+            finally:
+                for task in tasks:
+                    task.cancel()
+                await asyncio.gather(*tasks, return_exceptions=True)
+    finally:
+        for sig in (signal.SIGINT, signal.SIGTERM):
+            loop.remove_signal_handler(sig)
+
+
+def _show_participant(participant):
+    print(json.dumps({"participant": participant.id, "connected": participant.connected}), flush=True)
+
+
+def _show_catalog(variable):
+    if variable.name == CATALOG:
+        print(json.dumps({"variable": CATALOG, "owner": variable.owner,
+                          "value": None if variable.removed else json.loads(variable.json)}), flush=True)
+
+
+async def _read_turns(peer, demo):
+    async with aclosing(stdin_lines()) as lines:
+        await demo.run(peer, lines)
+
+
+async def _display(peer, demo=None):
+    async for frame in peer.events():
+        if frame.HasField("participant"):
+            _show_participant(frame.participant)
+            if demo is not None:
+                demo.participant(frame.participant)
+        elif frame.HasField("variable") and demo is not None:
+            _show_catalog(frame.variable)
+        elif frame.HasField("event"):
+            event = frame.event
+            kind = event.message.type
+            value = json.loads(event.message.json)
+            if demo is not None and kind in RESPONSES and not demo.event(event, value):
+                continue
+            print(json.dumps({"sender": event.sender, "type": kind, "value": value},
+                             ensure_ascii=False), flush=True)
+
+
+def main():
+    parser = argparse.ArgumentParser(prog="yami", description=__doc__)
+    parser.add_argument("--router", default="yami-router", help="path to standalone router executable")
+    parser.add_argument("--journal", type=Path, default=Path("yami-router.jsonl"))
+    parser.add_argument("--config", type=Path, help="JSON configuration for the local instance")
+    options = parser.parse_args()
+    if sys.platform != "linux":
+        parser.exit(1, "yami: Linux is required\n")
+    try:
+        config = json.loads(options.config.read_text(encoding="utf-8")) if options.config else {}
+        asyncio.run(_run(options, config))
+    except TimeoutError:
+        parser.exit(1, "yami: timed out waiting for the router\n")
+    except (OSError, ValueError, TypeError, RuntimeError, grpc.RpcError) as error:
+        parser.exit(1, f"yami: {error}\n")
+
+
+if __name__ == "__main__":
+    main()

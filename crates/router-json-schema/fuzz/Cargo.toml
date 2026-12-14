@@ -1,0 +1,19 @@
+[package]
+name = "router-json-schema-fuzz"
+version = "0.0.0"
+publish = false
+edition = "2021"
+
+[package.metadata]
+cargo-fuzz = true
+
+[dependencies]
+libfuzzer-sys = "0.4"
+router-json-schema = { path = ".." }
+
+[[bin]]
+name = "compile_validate"
+path = "fuzz_targets/compile_validate.rs"
+test = false
+doc = false
+bench = false
