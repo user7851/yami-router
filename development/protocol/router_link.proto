@@ -1,0 +1,104 @@
+syntax = "proto3";
+package yami.router.v1;
+
+service RouterLink {
+  rpc Connect(stream ClientFrame) returns (stream ServerFrame);
+}
+
+message ClientFrame {
+  string id = 1; // Unique among in-flight calls on this connection.
+  oneof body {
+    Hello hello = 2;
+    Publish publish = 3;
+    Subscription subscribe = 4;
+    Subscription unsubscribe = 5;
+    SetVariable set_variable = 6;
+    Call call = 7;
+    Reply reply = 8;
+  }
+}
+
+message ServerFrame {
+  string id = 1; // Client request ID, or router invocation ID for Invoke.
+  oneof body {
+    Snapshot snapshot = 2;
+    Participant participant = 3;
+    Variable variable = 4;
+    Event event = 5;
+    Ack ack = 6;
+    Invoke invoke = 7;
+    Reply reply = 8;
+    ProtocolError protocol_error = 9;
+  }
+}
+
+message Hello {
+  string participant = 1;
+  string token = 2;
+  repeated string operations = 3;
+  repeated string subscriptions = 4;
+}
+
+message Snapshot {
+  repeated Participant participants = 1;
+  repeated Variable variables = 2;
+}
+
+message Participant {
+  string id = 1;
+  bool connected = 2;
+  uint64 generation = 3;
+  repeated string operations = 4;
+}
+
+message Publication {
+  string type = 1;
+  bytes json = 2;
+}
+message Publish { repeated Publication messages = 1; }
+message Event {
+  string sender = 1;
+  uint64 generation = 2;
+  Publication message = 3;
+}
+message Subscription { string filter = 1; }
+message ProtocolError { string reason = 1; }
+
+message SetVariable {
+  string name = 1;
+  bytes json = 2;
+  bool instance_lifetime = 3;
+  bool remove = 4;
+}
+message Variable {
+  string name = 1;
+  string owner = 2;
+  uint64 generation = 3;
+  bytes json = 4;
+  bool instance_lifetime = 5;
+  bool removed = 6;
+}
+
+message Call {
+  string operation = 1;
+  bytes json = 2;
+  uint32 timeout_ms = 3;
+}
+message Invoke {
+  string sender = 1;
+  string operation = 2;
+  bytes json = 3;
+  uint32 timeout_ms = 4;
+}
+message Reply {
+  string outcome = 1; // succeeded, failed, unavailable, ambiguous, unknown, resource_exhausted.
+  bytes json = 2;
+  string reason = 3; // Router-generated reason codes only; peers use JSON for domain errors.
+}
+message Ack { repeated ItemOutcome outcomes = 1; }
+message ItemOutcome {
+  string outcome = 1; // accepted or rejected.
+  string reason = 2;
+  uint32 queued = 3;
+  uint32 skipped = 4;
+}

@@ -1,0 +1,16 @@
+[package]
+name = "router-connector"
+version = "0.1.0"
+edition = "2024"
+rust-version = "1.85"
+
+[dependencies]
+http = "1"
+router-protocol = { path = "../router-protocol" }
+tonic = { version = "0.14", features = ["tls-ring", "tls-native-roots"] }
+tokio = { version = "1", features = ["time"] }
+
+[dev-dependencies]
+rcgen = { version = "0.13", features = ["ring"] }
+tokio = { version = "1", features = ["macros", "net", "rt-multi-thread", "time"] }
+tokio-stream = { version = "0.1", features = ["net"] }

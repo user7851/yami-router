@@ -1,0 +1,20 @@
+[build-system]
+requires = ["setuptools>=77"]
+build-backend = "setuptools.build_meta"
+
+[project]
+name = "yami"
+version = "0.1.1"
+requires-python = ">=3.11"
+description = "CLI and gRPC client for the standalone Yami router"
+dependencies = ["grpcio>=1.81.1,<2", "protobuf>=6.33.5,<7"]
+
+[project.optional-dependencies]
+tools = ["mcp>=2.3,<3"]
+
+[project.scripts]
+yami = "yami.cli:main"
+
+[tool.setuptools.packages.find]
+where = ["python"]
+include = ["yami", "yami.*"]
