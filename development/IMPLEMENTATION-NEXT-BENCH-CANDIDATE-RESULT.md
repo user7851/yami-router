@@ -2,6 +2,8 @@
 
 Worktree `E:/yami-side-work/next-bench-check-2409168`, исходное дерево `2409168`. Драйвер, Peer и production listener взяты из этой ревизии. Этот срез проверяет возможность прогона, а не выбирает новый default.
 
+Ограничение на размер сервера ниже относится к `2409168`. Для ревизий с opt-in `result_part_bytes` применяйте [обновлённые инструкции запуска](IMPLEMENTATION-NEXT-BENCH-RESULT-PARTS.md).
+
 ## Результат Windows sanity
 
 Четыре прогона через штатный bootstrap и живой production Next listener на Windows x64, loopback TCP. Python 3.14.7, wheel `yami==0.1.1` с `grpcio==1.81.1` и `protobuf==6.33.5`, импорт из venv подтверждён. Во всех прогонах драйвер и роутер вышли с кодом `0`, последний action — `router.stop`. Все измеряемые операции `ok`; summarizer принял каждый JSONL. Для PID клиента и роутера получены `idle`, `sample`, `drain`.

@@ -31,7 +31,6 @@ mod tests;
 
 const FRAME_LIMIT: usize = 8 * 1024 * 1024;
 const SMALL_QUEUE: usize = 64;
-const DEFAULT_PART_BYTES: usize = 64 * 1024;
 const TRANSFER_IDLE: Duration = Duration::from_secs(30);
 
 type Outbound = Result<wire::ServerFrame, Status>;
@@ -87,11 +86,34 @@ impl StateVersion {
 }
 
 impl NextRouter {
+    pub const DEFAULT_RESULT_PART_BYTES: usize = 64 * 1024;
+
     pub fn bootstrap(
         owner: String,
         token: String,
-        mut modules: BTreeMap<String, Access>,
+        modules: BTreeMap<String, Access>,
     ) -> io::Result<Self> {
+        Self::bootstrap_with_result_part_bytes(
+            owner,
+            token,
+            modules,
+            Self::DEFAULT_RESULT_PART_BYTES,
+        )
+    }
+
+    /// Set the preferred payload size; the scheduler still caps the full protobuf frame.
+    pub fn bootstrap_with_result_part_bytes(
+        owner: String,
+        token: String,
+        mut modules: BTreeMap<String, Access>,
+        result_part_bytes: usize,
+    ) -> io::Result<Self> {
+        if !(1..=FRAME_LIMIT).contains(&result_part_bytes) {
+            return Err(io::Error::new(
+                io::ErrorKind::InvalidInput,
+                "result_part_bytes must be between 1 and 8388608",
+            ));
+        }
         let credentials = BTreeMap::from([(owner.clone(), token)]);
         if modules.len() >= 64
             || modules.contains_key(&owner)
@@ -107,7 +129,7 @@ impl NextRouter {
         Ok(Self::new(
             credentials,
             modules,
-            DEFAULT_PART_BYTES,
+            result_part_bytes,
             TRANSFER_IDLE,
         ))
     }

@@ -21,8 +21,14 @@ struct Bootstrap {
     journal: PathBuf,
     owner: String,
     token: String,
+    #[serde(default = "default_result_part_bytes")]
+    result_part_bytes: usize,
     #[serde(default)]
     modules: BTreeMap<String, Module>,
+}
+
+fn default_result_part_bytes() -> usize {
+    NextRouter::DEFAULT_RESULT_PART_BYTES
 }
 
 #[derive(Deserialize)]
@@ -71,7 +77,12 @@ async fn serve(config: Bootstrap) -> Result<(), Box<dyn std::error::Error>> {
         .iter()
         .map(|(id, module)| (id.clone(), module.access.clone()))
         .collect();
-    let router = NextRouter::bootstrap(config.owner, config.token, access)?;
+    let router = NextRouter::bootstrap_with_result_part_bytes(
+        config.owner,
+        config.token,
+        access,
+        config.result_part_bytes,
+    )?;
     let journal = Journal::open(&config.journal)?;
     #[cfg(target_os = "linux")]
     let (incoming, _socket) = listener::bind(&config.socket)?;
