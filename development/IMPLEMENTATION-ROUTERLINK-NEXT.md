@@ -8,3 +8,9 @@ Implement the [next RouterLink contract](protocol/routerlink-next.md) on the sta
 4. **Replace publication routing and subscription management.** Route publications using nested addresses, including `*`. Verify mutation by explicit subscription value, scope management to the owning module, and keep the read-only mirror synchronized. Test payload and replacement behavior against the final wire contract.
 5. **Measure on Linux and Windows.** Measure time to the first requested result, time until the client parses the last part, peak router memory, and p99 latency for small publications under concurrent state reads and writes. Include a representative 100-message history with tool results and file reads. Use one second for full loading as a benchmark target, not a protocol guarantee. Choose the default part size from these results.
 6. **Migrate clients and release.** Update the Python client and launcher integration where affected, smoke-test the module connection and end-to-end flows on both platforms, and migrate consumers together with the incompatible wire change. Publish a new module guide and wire reference with the new release. Review native and legacy protocol documents against their own implementations rather than treating them as the new RouterLink contract.
+
+## First implementation wave
+
+- [Wire contract proposal](IMPLEMENTATION-NEXT-WIRE.md): settle message and transfer behavior before changing the IDL.
+- [JSON tree core](IMPLEMENTATION-NEXT-STATE.md): implement the agreed, transport-independent state semantics.
+- [Client migration and measurement plan](IMPLEMENTATION-NEXT-MIGRATION-GATE.md): identify active consumers and define the cross-platform gate.
