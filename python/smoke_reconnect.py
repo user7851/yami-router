@@ -1,4 +1,4 @@
-"""Check connection-scoped state and access on the same router instance."""
+"""Historical RouterLink v1 reconnect smoke."""
 
 import asyncio
 from contextlib import aclosing
@@ -132,7 +132,4 @@ async def main(binary):
 
 
 if __name__ == "__main__":
-    if sys.argv[1] == "--worker":
-        asyncio.run(worker(Path(sys.argv[2])))
-    else:
-        asyncio.run(main(sys.argv[1]))
+    raise SystemExit("This smoke entry point is for RouterLink v1. Run smoke_reconnect_next.py <router>.")

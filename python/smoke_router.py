@@ -1,4 +1,4 @@
-"""End-to-end checks for the standalone router and CLI."""
+"""Historical v1 smoke and shared process-boundary helpers for the Next smoke."""
 
 import asyncio
 from contextlib import aclosing
@@ -278,9 +278,7 @@ async def main(binary):
 
 
 if __name__ == "__main__":
-    if sys.argv[1:] == ["--worker"]:
-        asyncio.run(worker())
-    elif len(sys.argv) == 3 and sys.argv[1] == "--boundary-worker":
+    if len(sys.argv) == 3 and sys.argv[1] == "--boundary-worker":
         boundary_worker(Path(sys.argv[2]))
     else:
-        asyncio.run(main(sys.argv[1]))
+        raise SystemExit("This smoke entry point is for RouterLink v1. Run smoke_router_next.py <router>.")

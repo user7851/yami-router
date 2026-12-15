@@ -1,6 +1,5 @@
-"""Run the demo through a prebuilt Linux or Windows router, using disposable state."""
+"""Historical v1 smoke and shared demo helpers for the Next smoke."""
 
-import argparse
 import asyncio
 from contextlib import asynccontextmanager
 import json
@@ -168,9 +167,4 @@ async def smoke(router, *, start=launch, full_profile="with-history", v1_call_jo
 
 
 if __name__ == "__main__":
-    parser = argparse.ArgumentParser(description=__doc__)
-    parser.add_argument("router", type=Path, help="prebuilt yami-router executable")
-    args = parser.parse_args()
-    if sys.platform not in {"linux", "win32"}:
-        parser.error("Linux or Windows is required")
-    asyncio.run(smoke(args.router.resolve(strict=True)))
+    raise SystemExit("This smoke entry point is for RouterLink v1. Run smoke_first_turn_next.py <router>.")

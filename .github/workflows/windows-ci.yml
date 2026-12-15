@@ -59,6 +59,8 @@ jobs:
           python/tests/test_tools.py
           python/tests/test_context.py
           python/tests/test_router_client.py
+      - name: Test release publisher with a mocked API
+        run: python -B -m unittest discover -s .github -p test_publish_release.py
       - name: Smoke-test the built router with the installed wheel
         run: |
           $PSNativeCommandUseErrorActionPreference = $true

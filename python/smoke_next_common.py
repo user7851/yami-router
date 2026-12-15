@@ -11,8 +11,8 @@ import tempfile
 import grpc
 
 from yami import router_link_next_pb2 as wire
-from yami.cli_next import launch
-from yami.client_next import RequestRejected
+from yami.cli import launch
+from yami.client import RequestRejected
 
 
 @asynccontextmanager
@@ -27,7 +27,7 @@ async def owner(binary, journal, modules, *, subscriptions=()):
 
 
 def next_cli_command(binary, journal, config):
-    return [sys.executable, "-u", "-m", "yami.cli_next", "--router", str(binary),
+    return [sys.executable, "-u", "-m", "yami.cli", "--router", str(binary),
             "--journal", str(journal), "--config", str(config)]
 
 

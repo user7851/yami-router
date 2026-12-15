@@ -1,5 +1,5 @@
 import asyncio
-from contextlib import asynccontextmanager
+from contextlib import asynccontextmanager, nullcontext
 import json
 from pathlib import Path
 from types import SimpleNamespace
@@ -60,6 +60,11 @@ def test_ambiguous_catalog_and_duplicate_config_keys():
 def test_shared_bootstrap_keeps_platform_lifetime_and_yields_after_ack(platform, monkeypatch, tmp_path):
     monkeypatch.setattr(_launcher.sys, "platform", platform)
     monkeypatch.setattr(_launcher.subprocess, "CREATE_NO_WINDOW", 0x08000000, raising=False)
+    # The subprocess is mocked and never binds a socket. Keep this fixture
+    # independent of the host's TEMP path length when exercising Linux bootstrap.
+    monkeypatch.setattr(_launcher, "tempfile", SimpleNamespace(
+        TemporaryDirectory=lambda *, prefix: nullcontext("fixture"),
+    ))
     stdin = Mock(drain=AsyncMock())
     stdout = Mock(readline=AsyncMock(return_value=b"ready 127.0.0.1:43123\n" if platform == "win32" else b"ready\n"))
     process = Mock(stdin=stdin, stdout=stdout, returncode=None, wait=AsyncMock(return_value=0))
@@ -67,7 +72,7 @@ def test_shared_bootstrap_keeps_platform_lifetime_and_yields_after_ack(platform,
     monkeypatch.setattr(_launcher.asyncio, "create_subprocess_exec", spawn)
     monkeypatch.setattr(_launcher.secrets, "token_hex", lambda _: "fixture-token")
     address = {"example": {"*": True}}
-    modules = {"model": {"command": ["python", "-m", "yami.first_turn_model_next"], "access": {}}}
+    modules = {"model": {"command": ["python", "-m", "yami.first_turn_model"], "access": {}}}
     result = AsyncMock(return_value=wire.ChangeAck(status=wire.CHANGE_STATUS_NO_CHANGE))
 
     @asynccontextmanager
