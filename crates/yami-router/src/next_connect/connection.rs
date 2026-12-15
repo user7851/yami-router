@@ -88,12 +88,26 @@ impl Connection {
     ) {
         let mut stopped = stop.subscribe();
         let mut waiting_small = None;
+        let mut yielded_at_limit = false;
         let outcome = loop {
             // Keep at most one lookahead small frame and one writer slot. The
             // result deque contains IDs, not encoded parts.
             if waiting_small.is_none() {
                 waiting_small = small.try_recv().ok();
             }
+            // Give a woken response task a chance to drain an occupied slot
+            // before more local work overflows the small queue. Do this at
+            // most once per slot; a stalled peer still hits the same limit.
+            if !yielded_at_limit
+                && waiting_small.is_some()
+                && small.len() == SMALL_QUEUE
+                && out.capacity() == 0
+            {
+                yielded_at_limit = true;
+                tokio::task::yield_now().await;
+            }
+            let drain_full =
+                waiting_small.is_some() && small.len() == SMALL_QUEUE && out.capacity() != 0;
             let call_deadline = self
                 .router
                 .owner
@@ -109,16 +123,16 @@ impl Connection {
             let transition = tokio::select! {
                 _ = out.closed() => break Ok(()),
                 _ = stopped.wait_for(|value| value.is_some()) => break Ok(()),
-                inbound = incoming.message() => match inbound {
+                inbound = incoming.message(), if !drain_full => match inbound {
                     Ok(Some(frame)) => self.receive(frame),
                     Ok(None) => break Ok(()),
                     Err(error) => break Err(error),
                 },
-                work = self.workers.join_next(), if !self.workers.is_empty() => match work {
+                work = self.workers.join_next(), if !drain_full && !self.workers.is_empty() => match work {
                     Some(Ok(work)) => self.complete(work),
                     _ => Err(Status::internal("request worker failed")),
                 },
-                _ = wait_deadline(deadline) => self.expire(),
+                _ = wait_deadline(deadline), if !drain_full => self.expire(),
                 msg = small.recv(), if waiting_small.is_none() => {
                     waiting_small = msg;
                     Ok(())
@@ -127,6 +141,7 @@ impl Connection {
                     let Ok(slot) = slot else { break Ok(()); };
                     if let Some(frame) = self.next_outbound(&mut waiting_small) {
                         slot.send(Ok(frame));
+                        yielded_at_limit = false;
                     }
                     Ok(())
                 }
