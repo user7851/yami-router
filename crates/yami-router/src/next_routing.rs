@@ -32,6 +32,17 @@ pub(super) enum Change<'a> {
 
 pub(super) struct PreparedChange(PreparedOperation);
 
+impl PreparedChange {
+    pub(super) fn incoming_selector(&self) -> Option<&Value> {
+        match &self.0 {
+            PreparedOperation::Add(selector) | PreparedOperation::Replace { new: selector, .. } => {
+                Some(&selector.document)
+            }
+            PreparedOperation::Remove(_) => None,
+        }
+    }
+}
+
 enum PreparedOperation {
     Add(Selector),
     Remove(Vec<String>),
@@ -103,6 +114,7 @@ impl From<Segment<'_>> for MatchStep {
 }
 
 struct Selector {
+    document: Value,
     address: Vec<String>,
     path: Vec<MatchStep>,
 }
@@ -114,7 +126,11 @@ fn decode_selector(json: &[u8]) -> Result<Selector, ChangeError> {
     })
     .ok_or(ChangeError::InvalidAddress)?;
     let (address, path) = steps.into_iter().unzip();
-    Ok(Selector { address, path })
+    Ok(Selector {
+        document: selector,
+        address,
+        path,
+    })
 }
 
 impl Routing {
@@ -169,7 +185,7 @@ impl Routing {
             .selectors;
         let selectors = Arc::make_mut(selectors);
         Ok(match change.0 {
-            PreparedOperation::Add(Selector { address, path }) => {
+            PreparedOperation::Add(Selector { address, path, .. }) => {
                 if let Entry::Vacant(entry) = selectors.entry(address) {
                     entry.insert(path);
                     ChangeStatus::Ok
@@ -186,7 +202,9 @@ impl Routing {
             }
             PreparedOperation::Replace {
                 old,
-                new: Selector { address: new, path },
+                new: Selector {
+                    address: new, path, ..
+                },
             } => {
                 if !selectors.contains_key(&old) {
                     ChangeStatus::NotFound

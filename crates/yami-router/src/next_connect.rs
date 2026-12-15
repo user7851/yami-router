@@ -10,16 +10,21 @@ use std::{
 use prost::Message;
 use router_protocol::link_next::{self as wire, client_frame::Body as Input, server_frame::Body};
 use serde_json::Value;
-use tokio::sync::{mpsc, watch};
+use tokio::{
+    sync::{mpsc, watch},
+    time::Instant,
+};
 use tokio_stream::Stream;
 use tonic::{Request, Response, Status, Streaming};
 
 use super::{
+    next_access::{Access, Channel, classify_publication},
     next_routing::{Routing, Session},
     shared_state::SharedState,
 };
 
 mod connection;
+mod runtime;
 mod tests;
 
 const FRAME_LIMIT: usize = 8 * 1024 * 1024;
@@ -43,6 +48,9 @@ struct Owner {
     routing_revision: u64,
     state: SharedState,
     state_revision: u64,
+    invocation_id: u64,
+    calls: BTreeMap<u64, runtime::Pending>,
+    access: BTreeMap<String, Access>,
 }
 
 struct Peer {
@@ -50,6 +58,8 @@ struct Peer {
     generation: u64,
     small: mpsc::Sender<Arc<wire::ServerFrame>>,
     stop: Stop,
+    operations: Option<Vec<String>>,
+    access: Access,
 }
 
 #[derive(Clone)]
@@ -72,7 +82,12 @@ impl StateVersion {
 }
 
 impl NextRouter {
-    fn new(credentials: BTreeMap<String, String>, part_bytes: usize, idle: Duration) -> Self {
+    fn new(
+        credentials: BTreeMap<String, String>,
+        access: BTreeMap<String, Access>,
+        part_bytes: usize,
+        idle: Duration,
+    ) -> Self {
         assert!(part_bytes > 0 && !idle.is_zero());
         assert!(super::valid_credentials(&credentials));
         Self {
@@ -84,6 +99,9 @@ impl NextRouter {
                 routing_revision: 0,
                 state: SharedState::default(),
                 state_revision: 0,
+                invocation_id: 0,
+                calls: BTreeMap::new(),
+                access,
             })),
             part_bytes: part_bytes.min(FRAME_LIMIT),
             idle,
@@ -121,6 +139,7 @@ impl Owner {
             .expect("peer and routing agree");
         self.generation = generation;
         self.routing_revision += 1;
+        let access = self.access.get(&participant).cloned().unwrap_or_default();
         self.peers.insert(
             participant,
             Peer {
@@ -128,26 +147,25 @@ impl Owner {
                 generation,
                 small,
                 stop,
+                operations: None,
+                access,
             },
         );
-        let peers = self
-            .peers
-            .iter()
-            .map(|(participant, peer)| wire::Presence {
-                peer: Some(wire::PeerRef {
-                    participant: participant.clone(),
-                    generation: peer.generation,
-                }),
-                phase: wire::Phase::Connected as i32,
-                operations: Vec::new(),
-            })
-            .collect();
+        let peers = self.peers.values().map(Peer::presence).collect();
+        let ready = wire::Ready { generation, peers };
+        if frame(0, Body::Ready(ready.clone())).encoded_len() > FRAME_LIMIT {
+            self.remove(&session);
+            return Err(Status::resource_exhausted("ready frame exceeds limit"));
+        }
+        let presence = self.peers[session.participant()].presence();
+        let failed = self.broadcast(Body::PeerChanged(presence), Some(&session));
+        self.evict(failed);
         Ok((
             Accepted {
                 session,
                 generation,
             },
-            wire::Ready { generation, peers },
+            ready,
         ))
     }
 
@@ -157,7 +175,7 @@ impl Owner {
             .is_some_and(|peer| peer.session.is_same(session))
     }
 
-    fn disconnect(&mut self, session: &Session) -> Option<Peer> {
+    fn remove(&mut self, session: &Session) -> Option<Peer> {
         if !self.routing.disconnect(session) {
             return None;
         }
@@ -181,20 +199,25 @@ impl Owner {
         &mut self,
         recipients: Vec<Session>,
         delivery: Arc<wire::ServerFrame>,
+        channel: Option<Channel<'_>>,
     ) -> wire::PublishAck {
         let mut ack = wire::PublishAck::default();
+        let mut failed = Vec::new();
         for recipient in recipients {
-            let peer = &self.peers[recipient.participant()];
-            if peer.small.try_send(Arc::clone(&delivery)).is_ok() {
+            if !self.peers[recipient.participant()]
+                .access
+                .allows_delivery(channel)
+            {
+                continue;
+            }
+            if self.enqueue(&recipient, Arc::clone(&delivery)) {
                 ack.queued += 1;
             } else {
                 ack.skipped += 1;
-                if let Some(peer) = self.disconnect(&recipient) {
-                    peer.stop
-                        .send_replace(Some(Status::resource_exhausted("outbound queue full")));
-                }
+                failed.push(recipient);
             }
         }
+        self.evict(failed);
         ack
     }
 }
@@ -257,18 +280,14 @@ impl wire::router_link_server::RouterLink for NextRouter {
         let (small, small_rx) = mpsc::channel(SMALL_QUEUE);
         let (out, out_rx) = mpsc::channel(1);
         let (stop, mut stopped) = watch::channel(None);
-        let (accepted, ready) =
-            self.owner
-                .lock()
-                .unwrap()
-                .admit(hello, small.clone(), stop.clone())?;
+        let (accepted, ready) = self
+            .owner
+            .lock()
+            .unwrap()
+            .admit(hello, small, stop.clone())?;
         let ready = frame(0, Body::Ready(ready));
-        if ready.encoded_len() > FRAME_LIMIT {
-            self.owner.lock().unwrap().disconnect(&accepted.session);
-            return Err(Status::resource_exhausted("ready frame exceeds limit"));
-        }
         out.try_send(Ok(ready)).expect("empty response queue");
-        let connection = connection::Connection::new(self.clone(), accepted, small);
+        let connection = connection::Connection::new(self.clone(), accepted);
         tokio::spawn(connection.run(incoming, small_rx, out, stop));
         Ok(Response::new(Responses {
             out: out_rx,

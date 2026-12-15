@@ -20,7 +20,6 @@ const MAX_OPERATIONS: usize = 64;
 pub(super) struct Connection {
     router: NextRouter,
     accepted: Accepted,
-    small: mpsc::Sender<Small>,
     high_water: u64,
     pending: BTreeMap<u64, Operation>,
     results: VecDeque<u64>,
@@ -61,16 +60,17 @@ enum Work {
     Change(u64, Result<PreparedChange, ErrorCode>),
     Publish(u64, Result<(Arc<wire::ServerFrame>, Value), ErrorCode>),
     Match(u64, Arc<wire::ServerFrame>, Value, u64, Vec<Session>),
+    Call(u64, Result<wire::Call, ErrorCode>),
+    Complete(u64, Result<wire::Complete, ErrorCode>),
 }
 
 type EditResult = Result<(SharedState, Vec<u8>), CommandError>;
 
 impl Connection {
-    pub(super) fn new(router: NextRouter, accepted: Accepted, small: mpsc::Sender<Small>) -> Self {
+    pub(super) fn new(router: NextRouter, accepted: Accepted) -> Self {
         Self {
             router,
             accepted,
-            small,
             high_water: 0,
             pending: BTreeMap::new(),
             results: VecDeque::new(),
@@ -94,7 +94,18 @@ impl Connection {
             if waiting_small.is_none() {
                 waiting_small = small.try_recv().ok();
             }
-            let deadline = self.pending.values().filter_map(|op| op.deadline).min();
+            let call_deadline = self
+                .router
+                .owner
+                .lock()
+                .unwrap()
+                .call_deadline(&self.accepted.session);
+            let deadline = self
+                .pending
+                .values()
+                .filter_map(|op| op.deadline)
+                .chain(call_deadline)
+                .min();
             let transition = tokio::select! {
                 _ = out.closed() => break Ok(()),
                 _ = stopped.wait_for(|value| value.is_some()) => break Ok(()),
@@ -126,13 +137,11 @@ impl Connection {
         };
         // Forget this generation before releasing pending work. CPU workers
         // operate on detached inputs, and only this driver can commit.
-        let disconnected = self
-            .router
+        self.router
             .owner
             .lock()
             .unwrap()
             .disconnect(&self.accepted.session);
-        drop(disconnected);
         if let Err(error) = outcome {
             stop.send_if_modified(|current| {
                 if current.is_none() {
@@ -164,11 +173,28 @@ impl Connection {
         self.high_water = id;
         match body {
             Input::Cancel(cancel) => self.cancel(id, cancel.target_id),
-            Input::Activate(_) | Input::Call(_) | Input::Complete(_) => {
-                self.error(id, ErrorCode::InvalidCommand)
+            Input::Activate(activate) => {
+                self.router.owner.lock().unwrap().activate(
+                    &self.accepted.session,
+                    id,
+                    activate.operations,
+                );
+                Ok(())
             }
             _ if self.pending.len() >= MAX_OPERATIONS || self.workers.len() >= MAX_OPERATIONS => {
                 self.error(id, ErrorCode::ResourceExhausted)
+            }
+            Input::Call(call) => {
+                self.begin(id, Kind::Other, false);
+                self.workers
+                    .spawn_blocking(move || Work::Call(id, prepare_call(call)));
+                Ok(())
+            }
+            Input::Complete(complete) => {
+                self.begin(id, Kind::Other, false);
+                self.workers
+                    .spawn_blocking(move || Work::Complete(id, prepare_complete(complete)));
+                Ok(())
             }
             Input::StateRead(read) => {
                 self.begin(id, Kind::Read, true);
@@ -320,6 +346,20 @@ impl Connection {
         if target == 0 || target >= id {
             return self.error(id, ErrorCode::InvalidCommand);
         }
+        {
+            let mut owner = self.router.owner.lock().unwrap();
+            owner.expire_calls(&self.accepted.session, Instant::now());
+            if owner.has_call(&self.accepted.session, target) {
+                owner.send(
+                    &self.accepted.session,
+                    id,
+                    Body::CancelAck(wire::CancelAck {
+                        status: CancelStatus::NotCancellable as i32,
+                    }),
+                );
+                return Ok(());
+            }
+        }
         let timed_out = self.pending.get(&target).is_some_and(|op| {
             op.deadline
                 .is_some_and(|deadline| deadline <= Instant::now())
@@ -346,6 +386,11 @@ impl Connection {
 
     fn expire(&mut self) -> Result<(), Status> {
         let now = Instant::now();
+        self.router
+            .owner
+            .lock()
+            .unwrap()
+            .expire_calls(&self.accepted.session, now);
         let expired: Vec<_> = self
             .pending
             .iter()
@@ -369,6 +414,8 @@ impl Connection {
             | Work::Edit(id, ..)
             | Work::Change(id, _)
             | Work::Publish(id, _)
+            | Work::Call(id, _)
+            | Work::Complete(id, _)
             | Work::Match(id, ..) => *id,
         };
         let Some(op) = self.pending.get(&id) else {
@@ -382,6 +429,28 @@ impl Connection {
             return self.error(id, ErrorCode::TransferTimeout);
         }
         match work {
+            Work::Call(_, result) => match result {
+                Ok(call) => {
+                    self.forget(id);
+                    self.router
+                        .owner
+                        .lock()
+                        .unwrap()
+                        .call(&self.accepted.session, id, call);
+                }
+                Err(error) => self.failed(id, error)?,
+            },
+            Work::Complete(_, result) => match result {
+                Ok(complete) => {
+                    self.forget(id);
+                    self.router.owner.lock().unwrap().complete_call(
+                        &self.accepted.session,
+                        id,
+                        complete,
+                    );
+                }
+                Err(error) => self.failed(id, error)?,
+            },
             Work::Read(_, result) => match result {
                 Ok(json) => self.ready_result(id, json),
                 Err(error) => self.failed(id, command_error(error))?,
@@ -414,6 +483,17 @@ impl Connection {
                 Ok(change) => {
                     let status = {
                         let mut owner = self.router.owner.lock().unwrap();
+                        if !owner.active(&self.accepted.session) {
+                            return Ok(());
+                        }
+                        if change.incoming_selector().is_some_and(|selector| {
+                            !owner.peers[self.accepted.session.participant()]
+                                .access
+                                .allows_subscribe(selector)
+                        }) {
+                            drop(owner);
+                            return self.failed(id, ErrorCode::PermissionDenied);
+                        }
                         let status = owner.routing.apply(&self.accepted.session, change);
                         if status == Ok(ChangeStatus::Ok) {
                             owner.routing_revision += 1;
@@ -454,7 +534,15 @@ impl Connection {
                     self.match_publication(id, delivery, document);
                     return Ok(());
                 }
-                let ack = owner.publish(recipients, delivery);
+                let channel = classify_publication(&document);
+                if !owner.peers[self.accepted.session.participant()]
+                    .access
+                    .allows_publish(channel)
+                {
+                    drop(owner);
+                    return self.failed(id, ErrorCode::PermissionDenied);
+                }
+                let ack = owner.publish(recipients, delivery, channel);
                 drop(owner);
                 self.forget(id);
                 self.send_small(id, Body::PublishAck(ack))?;
@@ -485,9 +573,12 @@ impl Connection {
     }
 
     fn send_small(&self, id: u64, body: Body) -> Result<(), Status> {
-        self.small
-            .try_send(Arc::new(frame(id, body)))
-            .map_err(|_| Status::resource_exhausted("outbound queue full"))
+        self.router
+            .owner
+            .lock()
+            .unwrap()
+            .send(&self.accepted.session, id, body);
+        Ok(())
     }
 
     fn next_outbound(&mut self, small: &mut Option<Small>) -> Option<wire::ServerFrame> {
@@ -590,6 +681,28 @@ fn prepare_publish(
         return Err(ErrorCode::FrameTooLarge);
     }
     Ok((Arc::new(delivery), document))
+}
+
+fn prepare_call(call: wire::Call) -> Result<wire::Call, ErrorCode> {
+    if !crate::valid_name(&call.operation)
+        || !(1..=300_000).contains(&call.timeout_ms)
+        || call
+            .target
+            .as_ref()
+            .is_some_and(|peer| peer.generation == 0 || !crate::valid_name(&peer.participant))
+    {
+        return Err(ErrorCode::InvalidCommand);
+    }
+    state_codec::decode_json(&call.json).map_err(command_error)?;
+    Ok(call)
+}
+
+fn prepare_complete(complete: wire::Complete) -> Result<wire::Complete, ErrorCode> {
+    if complete.invocation_id == 0 {
+        return Err(ErrorCode::InvalidCommand);
+    }
+    state_codec::decode_json(&complete.json).map_err(command_error)?;
+    Ok(complete)
 }
 
 fn prepare_change(change: wire::SubscriptionChange) -> Result<PreparedChange, ErrorCode> {
