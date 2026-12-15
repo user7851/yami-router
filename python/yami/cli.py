@@ -23,6 +23,13 @@ from .tools import CATALOG
 
 @asynccontextmanager
 async def launch(binary, journal, modules, *, subscriptions=()):
+    async with _router_process(binary, journal, modules) as (endpoint, token):
+        async with Peer(endpoint, "cli", token, subscriptions=subscriptions) as peer:
+            yield peer
+
+
+@asynccontextmanager
+async def _router_process(binary, journal, modules):
     if sys.platform not in {"linux", "win32"} or threading.current_thread() is not threading.main_thread():
         raise RuntimeError("start yami-router from the main thread on Linux or Windows")
     windows = sys.platform == "win32"
@@ -60,8 +67,7 @@ async def launch(binary, journal, modules, *, subscriptions=()):
                     socket = address
                 elif windows or line != b"ready\n":
                     raise RuntimeError("router exited before startup completed")
-            async with Peer(socket, "cli", token, subscriptions=subscriptions) as peer:
-                yield peer
+            yield socket, token
         finally:
             if process.stdin is not None:
                 process.stdin.close()
@@ -167,23 +173,27 @@ async def _display(peer, demo=None):
                              ensure_ascii=False), flush=True)
 
 
-def main():
-    parser = argparse.ArgumentParser(prog="yami", description=__doc__)
+def _main(run, *, prog, description, extra_errors=(), load_config=json.loads):
+    parser = argparse.ArgumentParser(prog=prog, description=description)
     parser.add_argument("--router", default="yami-router", help="path to standalone router executable")
     parser.add_argument("--journal", type=Path, default=Path("yami-router.jsonl"))
     parser.add_argument("--config", type=Path, help="JSON configuration for the local instance")
     options = parser.parse_args()
     if sys.platform not in {"linux", "win32"}:
-        parser.exit(1, "yami: Linux or Windows is required\n")
+        parser.exit(1, f"{prog}: Linux or Windows is required\n")
     try:
-        config = json.loads(options.config.read_text(encoding="utf-8")) if options.config else {}
-        asyncio.run(_run(options, config))
+        config = load_config(options.config.read_text(encoding="utf-8")) if options.config else {}
+        asyncio.run(run(options, config))
     except KeyboardInterrupt:
         pass
     except TimeoutError:
-        parser.exit(1, "yami: timed out waiting for the router\n")
-    except (OSError, ValueError, TypeError, RuntimeError, grpc.RpcError) as error:
-        parser.exit(1, f"yami: {error}\n")
+        parser.exit(1, f"{prog}: timed out waiting for the router\n")
+    except (OSError, ValueError, TypeError, RuntimeError, grpc.RpcError, *extra_errors) as error:
+        parser.exit(1, f"{prog}: {error}\n")
+
+
+def main():
+    _main(_run, prog="yami", description=__doc__)
 
 
 if __name__ == "__main__":

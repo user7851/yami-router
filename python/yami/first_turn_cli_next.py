@@ -67,8 +67,10 @@ class _FirstTurn(TurnInput):
             self._set_catalog(catalog)
             await asyncio.sleep(_CATALOG_INTERVAL)
 
-    async def watch_presence(self, peer):
+    async def watch_presence(self, peer, on_presence):
         async for change in peer.peer_changes():
+            if on_presence is not None:
+                on_presence(change)
             if change.peer.participant == self.model:
                 self._sync_model(peer)
             if change.peer.participant == self.tools_owner and self.catalog is not None:
@@ -158,11 +160,12 @@ class _FirstTurn(TurnInput):
             await asyncio.gather(publication, return_exceptions=True)
 
 
-async def run(peer, model, *, tools_owner=None, lines=None):
+async def run(peer, model, *, tools_owner=None, lines=None, on_presence=None):
     """Install demo subscriptions, activate, and run sequential input until EOF.
 
     The caller owns Connect and supplies the trusted model and optional catalog
-    owner names. Call once per Connect; no subscriptions or turns are replayed.
+    owner names. The optional synchronous callback observes lifecycle changes.
+    Call once per Connect; no subscriptions or turns are replayed.
     """
     async with asyncio.timeout(_TURN_SECONDS):
         for kind in RESPONSES:
@@ -175,7 +178,7 @@ async def run(peer, model, *, tools_owner=None, lines=None):
 
     demo = _FirstTurn(model, tools_owner)
     async with asyncio.TaskGroup() as tasks:
-        background = [tasks.create_task(demo.display(peer)), tasks.create_task(demo.watch_presence(peer))]
+        background = [tasks.create_task(demo.display(peer)), tasks.create_task(demo.watch_presence(peer, on_presence))]
         if tools_owner is not None:
             background.append(tasks.create_task(demo.poll_catalog(peer)))
         try:

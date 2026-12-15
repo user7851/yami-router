@@ -1,0 +1,17 @@
+{
+  "first_turn": "model",
+  "modules": {
+    "model": {
+      "command": ["python", "-m", "yami.first_turn_model_next"],
+      "access": {
+        "subscribe": [{"first_turn": {"request": true}}],
+        "publish": [
+          {"first_turn": {"ready": true}},
+          {"first_turn": {"delta": true}},
+          {"first_turn": {"done": true}},
+          {"first_turn": {"error": true}}
+        ]
+      }
+    }
+  }
+}
