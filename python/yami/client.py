@@ -38,6 +38,7 @@ class Peer:
         self._channel = None
         self._stream = None
         self._reader = None
+        self._writer = None
         self._write_lock = asyncio.Lock()
         self._pending = {}
         self._events = asyncio.Queue(maxsize=64)
@@ -82,11 +83,13 @@ class Peer:
         return self
 
     async def __aexit__(self, *_):
+        self._disconnect()
         self._stream.cancel()
         self._reader.cancel()
         with suppress(asyncio.CancelledError):
             await self._reader
-        self._disconnect()
+        if self._writer is not None:
+            await asyncio.gather(self._writer, return_exceptions=True)
         await self._channel.close()
 
     def _disconnect(self):
@@ -134,13 +137,28 @@ class Peer:
             raise ConnectionClosed("router event stream ended") from self._failure
 
     async def _write(self, frame):
-        async with self._write_lock:
-            if self._reader is None or self.closed.is_set():
-                raise ConnectionClosed("router connection is not open")
-            try:
-                await self._stream.write(frame)
-            except (grpc.RpcError, asyncio.InvalidStateError) as error:
-                raise ConnectionClosed("could not write to router connection") from error
+        await self._write_lock.acquire()
+        if self._reader is None or self.closed.is_set():
+            self._write_lock.release()
+            raise ConnectionClosed("router connection is not open")
+        # Cancelling grpc.aio.write cancels Connect. Keep the in-flight write
+        # and its lock owned by the connection when a caller stops waiting.
+        self._writer = writer = asyncio.create_task(self._send(frame))
+        writer.add_done_callback(self._finish_write)
+        await asyncio.shield(writer)
+
+    async def _send(self, frame):
+        try:
+            await self._stream.write(frame)
+        except (grpc.RpcError, asyncio.InvalidStateError, asyncio.CancelledError) as error:
+            raise ConnectionClosed("could not write to router connection") from error
+
+    def _finish_write(self, writer):
+        self._writer = None
+        self._write_lock.release()
+        # The caller may have left before the write raised.
+        if not writer.cancelled():
+            writer.exception()
 
     async def _request(self, *, timeout=5, **body):
         if len(self._pending) >= 1024:
