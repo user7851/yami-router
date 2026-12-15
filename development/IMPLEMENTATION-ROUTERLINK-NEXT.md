@@ -19,6 +19,8 @@ After the StateWrite fast path, stock runs on the same source revision (`e24fe72
 
 The [StateRead part-buffer prototype](IMPLEMENTATION-NEXT-READ-RESULTPART-LINUX-131.md) stays outside the release candidate. A [matched-work diagnostic](IMPLEMENTATION-NEXT-READ-RESULTPART-FOLLOWUP-D21FCB4.md) confirmed a smaller encode buffer and earlier release of sent parts, but router RSS still exceeded the budget and the stock saturation run did not establish a benefit.
 
+Revision `4639e17` drops a rejected prepared state after releasing the owner lock and before retrying the edit. A deterministic two-edit control verified the drop, snapshot isolation and successful retry; all 54 router library tests passed. This change targets revision conflicts; its effect on benchmark RSS has not been measured.
+
 ## First implementation wave
 
 - [Wire contract proposal](IMPLEMENTATION-NEXT-WIRE.md): settle message and transfer behavior before changing the IDL.
