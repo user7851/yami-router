@@ -9,11 +9,11 @@
 | Критерий | Результат |
 |---|---|
 | Ноль ошибок и потерь | Нарушен: 19 отказов драйвера; в 16 ячейках с измерениями также записаны ошибки операций. |
-| p99 доставки ≤ `max(2 × P0, P0 + 5 мс)` | 134 нарушения из 141 доступного сравнения; 7 в пределах порога, 3 недоступны. |
+| p99 доставки ≤ `max(2 × P0, P0 + 5 мс)` | 133 нарушения из 133 валидных сравнений; 8 без успешного P0, 3 без измеренной доставки. |
 | Sampled peak RSS минус idle ≤ 256 МиБ, RWP/L | 33 нарушения из 33 доступных; 3 недоступны. Прирост 422,58–760,93 МиБ. |
 | S/R0 p99 ≤ 1 с | 18 из 18 в пределах цели; максимум 50,88 мс (№89). |
 
-Недоступные сравнения доставки/RSS: №83, 91 и 147. Шесть групп с pooled read `n < 100` — все RWP/L: 2 МиБ shared/separate (41/79), 4 МиБ shared/separate (91/63), 8 МиБ shared/separate (53/92). Shared и separate учитывались раздельно. Пороги не менялись.
+У №83, 91 и 147 нет измеряемого окна для доставки и RSS. Ещё восемь сравнений доставки недоступны: их парный P0 №203 закончился ошибкой. Исторический `matrix-evaluation.json` сохранён как есть: он насчитал 134 нарушения из 141 сравнения, используя p99 успешных доставок из проваленного P0. Пересчёт с валидными P0 описан в [аудите migration gate](IMPLEMENTATION-NEXT-MIGRATION-GATE-AUDIT.md#что-доказано-измерениями); пороги не менялись. Шесть групп с pooled read `n < 100` — все RWP/L: 2 МиБ shared/separate (41/79), 4 МиБ shared/separate (91/63), 8 МиБ shared/separate (53/92). Shared и separate учитывались раздельно.
 
 SHA-256 измеренных артефактов: router `65ecc25bc7f9a12865e3c27985826ecf9d7cc6dba28b4fcdd8de1ed2e32e770f`, wheel `3947a3ef9011922bd0e7330425022f22db733b4332ac29b9e96535f99ebbbc4d`, `matrix/status.jsonl` `2a156dac1718943165c4dda41e1a9a3f6702350c12b2fc6f30c2d709b20588f2`. Evidence вне checkout: `E:/yami-side-work/next-bench-evidence/linux-f00e4d0/`, включая `matrix-evaluation.json`, 216 `status.json` / `command.json` / `setup.jsonl` / `driver.log` и 213 `metrics.jsonl`. `/tmp/yb.wzGaHIzGcv` удалён после финальной сверки; `BENCH_SCRATCH_ABSENT` записано в `E:/yami-side-work/next-bench-evidence/linux-transfer-6df0d93/matrix-finalization.log`. Live transfer на `6df0d93` — отдельный отчёт.
 
