@@ -496,6 +496,7 @@ impl Connection {
                     }
                     if revisions != owner.revisions() {
                         drop(owner);
+                        drop(state);
                         self.edit(id, edit);
                         return Ok(());
                     }
