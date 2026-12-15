@@ -23,6 +23,8 @@ use tonic::{Request, Response, Status, Streaming};
 mod shared_state;
 #[cfg(test)]
 mod tests;
+#[cfg(test)]
+mod upload_staging;
 
 pub const MAX_FRAME: usize = 1024 * 1024;
 const MAX_VALUE: usize = 64 * 1024;
