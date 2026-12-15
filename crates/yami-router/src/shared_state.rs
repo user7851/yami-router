@@ -46,6 +46,24 @@ impl SharedState {
         &mut self,
         edits: impl IntoIterator<Item = (&'a [&'a str], Value)>,
     ) -> Vec<Result<(), EditError>> {
+        let mut edits = edits.into_iter().peekable();
+        let Some((path, value)) = edits.next() else {
+            return Vec::new();
+        };
+        // A single replacement has no later edit that can observe the old
+        // branch. Copy the rest of the snapshot without cloning that branch.
+        if !value.is_object()
+            && edits.peek().is_none()
+            && !touches_subscriptions(path.iter().copied())
+            && path
+                .iter()
+                .try_fold(self.root.as_ref(), |node, key| node.get(*key))
+                .is_some()
+        {
+            self.root = Arc::new(clone_with_replacement(&self.root, path, value));
+            return vec![Ok(())];
+        }
+        let edits = std::iter::once((path, value)).chain(edits);
         self.apply_batch(edits, |root, (path, value)| {
             if touches_subscriptions(path.iter().copied()) {
                 return Err(EditError::Protected);
@@ -76,6 +94,27 @@ impl SharedState {
         }
         results
     }
+}
+
+fn clone_with_replacement(node: &Value, path: &[&str], value: Value) -> Value {
+    let Some((key, tail)) = path.split_first() else {
+        return value;
+    };
+    let mut replacement = Some(value);
+    Value::Object(
+        node.as_object()
+            .expect("replacement path was found")
+            .iter()
+            .map(|(name, child)| {
+                let child = if name == key {
+                    clone_with_replacement(child, tail, replacement.take().expect("unique key"))
+                } else {
+                    child.clone()
+                };
+                (name.clone(), child)
+            })
+            .collect(),
+    )
 }
 
 pub(super) struct Snapshot(Arc<Value>);
@@ -216,6 +255,30 @@ mod tests {
     use serde_json::{Value, json};
 
     use super::{EditError, Segment::*, SharedState};
+
+    #[test]
+    fn single_replacement_preserves_snapshot_and_siblings() {
+        let mut state = SharedState::default();
+        let path = ["app"];
+        state.write_batch([(
+            path.as_slice(),
+            json!({"target": [1, 2], "sibling": {"keep": true}}),
+        )]);
+        let before = state.snapshot();
+        assert_eq!(
+            state.write_batch([(["app", "target"].as_slice(), json!([3]))]),
+            [Ok(())],
+        );
+        assert_eq!(
+            before.root()["app"],
+            json!({"target": [1, 2], "sibling": {"keep": true}})
+        );
+        assert_eq!(
+            state.snapshot().root()["app"],
+            json!({"target": [3], "sibling": {"keep": true}})
+        );
+        assert_eq!(before.root()["router"], state.snapshot().root()["router"]);
+    }
 
     #[test]
     fn writes_merge_objects_and_replace_other_values_whole() {
