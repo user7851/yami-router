@@ -5,6 +5,8 @@ param(
     [Parameter(Mandatory)] [string] $Evidence,
     [string] $BenchmarkReleaseSignal = 'E:/yami-side-work/next-bench-evidence/windows-351fa37-f00e4d0/windows-gate-release.json',
     [switch] $CoordinatorConfirmed,
+    [ValidatePattern('\A[0-9a-fA-F]{40}\z')]
+    [string] $Candidate = '6df0d9386fe8e8268ef01aaed46740885e3eff5a',
     [string] $Python = 'py.exe',
     [string[]] $PythonArgs = @('-3.14')
 )
@@ -17,7 +19,7 @@ if (-not $CoordinatorConfirmed) {
     $signal = Get-Content -LiteralPath $BenchmarkReleaseSignal -Raw | ConvertFrom-Json
     if ($null -eq $signal) { throw 'The Windows release signal is empty.' }
 }
-if ($env:OS -ne 'Windows_NT') { throw 'This gate requires Windows.' }
+if ([Environment]::OSVersion.Platform -ne [PlatformID]::Win32NT) { throw 'This gate requires Windows.' }
 $Archive = (Resolve-Path -LiteralPath $Archive).Path
 $Wheel = (Resolve-Path -LiteralPath $Wheel).Path
 $checksumPath = "$Archive.sha256"
@@ -26,7 +28,6 @@ $archiveHash = (Get-FileHash -LiteralPath $Archive -Algorithm SHA256).Hash
 if (-not $expected.Success -or $archiveHash -ne $expected.Groups[1].Value) { throw 'Release archive checksum mismatch.' }
 $tooling = $PSScriptRoot
 $source = (Resolve-Path (Join-Path $tooling '../..')).Path
-$candidate = '6df0d9386fe8e8268ef01aaed46740885e3eff5a'
 $scratchRoot = Join-Path $env:LOCALAPPDATA 'Temp/opencode'
 $scratch = Join-Path $scratchRoot "next-windows-run.$([guid]::NewGuid())"
 $transferTools = @('check_next_transfer_gate.py', 'test_check_next_transfer_gate.py',
@@ -42,6 +43,7 @@ function Invoke-LiveCheck([string] $Name, [string[]] $CommandArgs) {
     Write-Host "=== $Name ==="
     try {
         Invoke-Checked $installed $CommandArgs
+        Write-Host "PASS: $Name"
     } catch {
         $failures.Add($Name)
         Write-Host "FAIL: $Name -- $_"
@@ -117,11 +119,12 @@ try {
     $locationPushed = $true
     Invoke-Checked $installed @('-I', '-B', '-c', 'import pathlib,sys,mcp.shared.memory,yami.cli; assert pathlib.Path(yami.cli.__file__).is_relative_to(sys.prefix); print(sys.version, yami.cli.__file__)')
     Invoke-Checked $installed @('-I', '-B', '-m', 'pip', 'freeze')
+    Write-Host 'PASS: Installed wheel and import'
+    $failures = [Collections.Generic.List[string]]::new()
     $testList = Select-String -LiteralPath (Join-Path $source '.github/workflows/windows-ci.yml') -Pattern '^\s+(python/tests/\S+\.py)\s*$'
     $tests = @($testList | ForEach-Object { Join-Path $scratch $_.Matches[0].Groups[1].Value })
     if ($tests.Count -ne 11) { throw 'Review the candidate Windows CI test list.' }
-    Invoke-Checked $installed (@('-B', '-m', 'pytest', '-q', '-p', 'no:cacheprovider', '--basetemp', (Join-Path $temp 'pytest')) + $tests + @('tooling/test_check_next_transfer_gate.py'))
-    $failures = [Collections.Generic.List[string]]::new()
+    Invoke-LiveCheck 'Installed Python CI and transfer harness tests' (@('-B', '-m', 'pytest', '-q', '-p', 'no:cacheprovider', '--basetemp', (Join-Path $temp 'pytest')) + $tests + @('tooling/test_check_next_transfer_gate.py'))
     foreach ($smoke in $smokes) {
         Invoke-LiveCheck $smoke @('-B', $smoke, $router)
     }
@@ -130,11 +133,15 @@ try {
     $frames = 'tooling/check_next_transfer_gate.py'
     $corpus = Join-Path $scratch 'corpus'
     Invoke-LiveCheck 'Live protobuf frame limits' @('-B', $frames, $router, 'frames', '--scratch-parent', $scratch)
-    Invoke-Checked $installed @('-B', 'tooling/generate_next_bench_corpus.py', '--output-dir', $corpus)
-    Get-FileHash -LiteralPath (Join-Path $corpus 'manifest.json') -Algorithm SHA256 | Format-List
-    foreach ($profile in @('M', 'L')) {
-        $partBytes = @{ M = '65536'; L = '1048576' }[$profile]
-        Invoke-LiveCheck "F $profile / $partBytes bytes" @('-B', $frames, $router, 'f', '--scratch-parent', $scratch, '--corpus', $corpus, '--profile', $profile, '--part-bytes', $partBytes)
+    Invoke-LiveCheck 'F corpus generation' @('-B', 'tooling/generate_next_bench_corpus.py', '--output-dir', $corpus)
+    if ($failures.Contains('F corpus generation')) {
+        Write-Host 'SKIP: F M / 65536 bytes; F L / 1048576 bytes (corpus generation failed)'
+    } else {
+        Get-FileHash -LiteralPath (Join-Path $corpus 'manifest.json') -Algorithm SHA256 | Format-List
+        foreach ($profile in @('M', 'L')) {
+            $partBytes = @{ M = '65536'; L = '1048576' }[$profile]
+            Invoke-LiveCheck "F $profile / $partBytes bytes" @('-B', $frames, $router, 'f', '--scratch-parent', $scratch, '--corpus', $corpus, '--profile', $profile, '--part-bytes', $partBytes)
+        }
     }
     if ($failures.Count) { throw "Windows live checks failed: $($failures -join ', ')" }
     Write-Host 'Windows focused joined checks passed; cleaning up.'
