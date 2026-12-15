@@ -13,7 +13,8 @@ ARCHIVES = ("yami-router-linux-x86_64.tar.gz", "yami-router-windows-x86_64.zip")
 ASSETS = (
     *ARCHIVES,
     *(f"{name}.sha256" for name in ARCHIVES),
-    "router_link.proto",
+    "router_link_next.proto",
+    "routerlink-next-reference.md",
     "MODULE-GUIDE.md",
 )
 
@@ -42,6 +43,13 @@ def verify_tag(api, repo, tag, revision):
 
 
 def local_digests(dist):
+    staged = {path.name for path in dist.iterdir()}
+    expected = set(ASSETS)
+    if staged != expected:
+        missing = ", ".join(sorted(expected - staged)) or "none"
+        unexpected = ", ".join(sorted(staged - expected)) or "none"
+        raise ValueError(f"staged assets do not match the release manifest: "
+                         f"missing: {missing}; unexpected: {unexpected}")
     digests = {}
     for name in ASSETS:
         with (dist / name).open("rb") as data:

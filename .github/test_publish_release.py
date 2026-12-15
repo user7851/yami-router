@@ -16,7 +16,7 @@ RELEASE = {"id": 17, "tag_name": TAG, "draft": True}
 LINUX = "yami-router-linux-x86_64.tar.gz"
 WINDOWS = "yami-router-windows-x86_64.zip"
 EXPECTED = {LINUX, WINDOWS, f"{LINUX}.sha256", f"{WINDOWS}.sha256",
-            "router_link.proto", "MODULE-GUIDE.md"}
+            "router_link_next.proto", "routerlink-next-reference.md", "MODULE-GUIDE.md"}
 
 
 class FakeAPI:
@@ -104,7 +104,7 @@ class PublishTests(unittest.TestCase):
 
     def test_new_release_then_full_retry_with_no_writes(self):
         self.assertEqual(set(ASSETS), EXPECTED)
-        self.assertEqual(len(ASSETS), 6)
+        self.assertEqual(len(ASSETS), len(EXPECTED))
         api = FakeAPI(self.files)
         api.target = {"type": "tag", "sha": "b" * 40}
         self.run_publish(api)
@@ -116,15 +116,18 @@ class PublishTests(unittest.TestCase):
 
     def test_interrupted_upload_preserves_draft_and_resumes_by_id(self):
         api = FakeAPI(self.files)
-        api.fail_after = ("upload", ASSETS[1])
+        idl = "router_link_next.proto"
+        uploaded = ASSETS[:ASSETS.index(idl) + 1]
+        api.fail_after = ("upload", idl)
         with self.assertRaises(subprocess.CalledProcessError):
             self.run_publish(api)
         self.assertEqual(api.releases, [RELEASE])
-        self.assertEqual(set(api.assets), set(ASSETS[:2]))
+        self.assertEqual(set(api.assets), set(uploaded))
         api.fail_after = None
         api.writes.clear()
         self.run_publish(api)
-        self.assertEqual(api.writes, [*(("upload", name) for name in ASSETS[2:]), ("publish", 17)])
+        self.assertEqual(api.writes, [*(("upload", name) for name in ASSETS[len(uploaded):]),
+                                      ("publish", 17)])
 
     def test_missing_digest_falls_back_to_downloading_asset(self):
         api = FakeAPI(self.files, draft=False, present=ASSETS, has_digest=False)
@@ -198,6 +201,19 @@ class PublishTests(unittest.TestCase):
         with self.assertRaisesRegex(ValueError, "does not point to workflow revision"):
             self.run_publish(api)
         self.assertEqual(api.writes, [])
+
+    def test_v1_staging_is_rejected_before_api_calls(self):
+        (self.dist / "router_link_next.proto").rename(self.dist / "router_link.proto")
+        (self.dist / "routerlink-next-reference.md").unlink()
+
+        def unexpected_call(*args):
+            self.fail(f"API called for incompatible staged assets: {args}")
+
+        with self.assertRaisesRegex(
+            ValueError, r"missing: router_link_next\.proto, routerlink-next-reference\.md; "
+                        r"unexpected: router_link\.proto",
+        ):
+            self.run_publish(unexpected_call)
 
     def test_wrong_archive_bytes_or_checksum_filename_fail_before_writes(self):
         windows_digest = hashlib.sha256(self.files[WINDOWS]).hexdigest()
