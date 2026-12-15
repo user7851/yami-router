@@ -50,3 +50,22 @@ cargo test --release --locked --offline -p yami-router frame_limits_use_full_pro
 ```
 
 Standalone probe `& $py -B development/tooling/check_next_result_parts.py $routerBinary` проверяет штатный bootstrap, скаляр больше 8 МиБ и cap-aware ответ, но не F и не все `8 МиБ − 1 / ровно / + 1` в обоих направлениях. Linux VM не входит в этот срез. Общий default по Windows не выбирается.
+
+## Final Windows results
+
+- Original: 216/216 attempts (driver_failed: 8; ok: 208). Original ordinals 13вЂ“21 remain excluded and unchanged.
+- Replacement: 9/9 attempts (ok: 9) in `/`, with the same source, plan parameters and corpus. Replacement router SHA-256: `920d22e7a35ea05f6cb567b682fe121d46c2266966f3d5d4c2b66e30ed08a511`; wheel SHA-256: `586fa57107e4b49b49a67d10896f3fac3499f0b91e06d482076283192362f9cd`. Both run-specific scratch cleanup markers confirmed.
+- Combined evidence (one eligible attempt per original ordinal): driver_failed: 8; ok: 208. Valid load failures remain part of the result. No infrastructure or JSONL validation failures were reported.
+- Among eligible successful repeats, budget misses: delivery relative to same-size/repeat P0: 136; L/RWP router working-set growth: 0; S/R0 p99 objective: 0. Pooled read populations below 100: 2. Check the machine-readable assessment for unavailable comparisons, including unsuccessful baselines.
+- After session restoration, the original host and replacement queue were still running; no duplicate jobs were started. Windows benchmark execution and cleanup are complete; joined Windows gate and standalone F can use the host again in coordinated order. This does not close F or select a default.
+
+| Ordinal | Part bytes | Load/profile | Shared | Repeat | Recorded errors |
+| ---: | ---: | --- | --- | ---: | --- |
+| 33 | 8388608 | RWP/L | True | 2 | measured:write:lost=1, measured:read:disconnect=1, measured:publish_ack:lost=76, measured:publish_ack:disconnect=2390, measured:publish_delivery:disconnect=2388, measured:publish_ack:rejected=6, measured:publish_delivery:timeout=27 |
+| 74 | 8388608 | RWP/L | False | 1 | measured:publish_delivery:timeout=536, measured:publish_ack:timeout=535, measured:publish_ack:not_sent=118, measured:publish_delivery:not_sent=118, measured:unmatched=536 |
+| 91 | 4194304 | RWP/L | False | 1 | measured:publish_ack:disconnect=796, measured:publish_delivery:disconnect=305, measured:publish_ack:lost=88, measured:publish_delivery:timeout=530, measured:publish_ack:rejected=1 |
+| 139 | 8388608 | RWP/M | False | 3 | measured:publish_ack:timeout=1073, measured:publish_delivery:timeout=1073, measured:publish_ack:not_sent=283, measured:publish_delivery:not_sent=283, measured:unmatched=1073 |
+| 157 | 8388608 | RWP/L | False | 3 | measured:publish_ack:timeout=1046, measured:publish_delivery:timeout=1046, measured:publish_ack:not_sent=552, measured:publish_delivery:not_sent=552, measured:unmatched=1046 |
+| 160 | 8388608 | RWP/L | False | 2 | measured:publish_delivery:timeout=1196, measured:publish_ack:timeout=1195, measured:publish_ack:not_sent=899, measured:publish_delivery:not_sent=899, measured:unmatched=1195 |
+| 161 | 8388608 | RWP/M | False | 1 | measured:publish_delivery:timeout=1103, measured:publish_ack:timeout=1100, measured:publish_ack:not_sent=847, measured:publish_delivery:not_sent=847, measured:unmatched=1101 |
+| 193 | 8388608 | RWP/M | False | 2 | measured:publish_ack:timeout=1253, measured:publish_delivery:timeout=1252, measured:publish_ack:not_sent=596, measured:publish_delivery:not_sent=596, measured:unmatched=1251 |
