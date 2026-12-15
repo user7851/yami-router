@@ -15,7 +15,7 @@ from tempfile import TemporaryDirectory
 import grpc
 
 from yami import router_link_next_pb2 as wire
-from yami.client import MAX_FRAME, Peer
+from yami.client import MAX_FRAME, Peer, encode
 
 from run_next_bench import address, digest, fixtures, json_bytes, verify_read
 
@@ -145,6 +145,10 @@ def edits(path, value):
     return [{"address": path, "value": value}]
 
 
+def state_write_json(path, value):
+    return encode({"edits": edits(path, value)}, ensure_ascii=False)
+
+
 def upload_frame(request, index, document, offset, target):
     size = min(target, len(document) - offset)
     frame = wire.ClientFrame(request_id=request, upload_part=wire.Chunk(index=index))
@@ -236,7 +240,8 @@ async def gated_upload(endpoint, token, directory, document, target, *, commit):
 async def gated_snapshot(endpoint, token, directory, fixture, slow_reader_ms):
     async with wire_peer(endpoint, token) as peer:
         await subscribe_wire(peer, CHANNEL)
-        request = await peer.send(state_read=wire.StateRead(json=json_bytes([fixture.path])))
+        document = encode({"addresses": [fixture.path]}, ensure_ascii=False)
+        request = await peer.send(state_read=wire.StateRead(json=document))
         first = await peer.expect(request, "result_part")
         assert first.index == 0 and first.data and not first.last
 
@@ -285,7 +290,7 @@ def load_fixture(corpus, profile):
 
 async def scenario_f(args, directory):
     fixture = load_fixture(args.corpus, args.profile)
-    document = json_bytes(edits(fixture.path, fixture.values[1]))
+    document = state_write_json(fixture.path, fixture.values[1])
     assert len(document) > MAX_FRAME
     modules = {OBSERVER: {
         "command": [sys.executable, "-B", str(Path(__file__).resolve()), "_observer",
@@ -307,13 +312,23 @@ async def scenario_f(args, directory):
         print("F: same-Connect Delivery before last ResultPart; held read returned B, new read returned A")
 
 
-def sized_json(target, measure, prefix, suffix):
+def sized_json(target, measure, document):
     # The nested protobuf length varints have a constant width in this range.
     padding = MAX_FRAME - 256
-    seed = prefix + b"x" * padding + suffix
-    payload = prefix + b"x" * (padding + target - measure(seed)) + suffix
+    seed = document("x" * padding)
+    payload = document("x" * (padding + target - measure(seed)))
     assert measure(payload) == target, "fixture does not hit requested protobuf bytes"
     return payload
+
+
+def boundary_write(request_id, size):
+    path = {"boundary": True}
+
+    def input_size(payload):
+        command = wire.StateWrite(json=payload)
+        return wire.ClientFrame(request_id=request_id, state_write=command).ByteSize()
+
+    return sized_json(size, input_size, lambda value: state_write_json(path, value))
 
 
 async def check_limits(binary, directory):
@@ -327,7 +342,7 @@ async def check_limits(binary, directory):
                 )).ByteSize()
 
             for size in (MAX_FRAME - 1, MAX_FRAME, MAX_FRAME + 1):
-                payload = sized_json(size, delivery_size, b'{"transfer_gate":{"barrier":"', b'"}}')
+                payload = sized_json(size, delivery_size, lambda value: json_bytes(publication(value)))
                 command = wire.Publish(json=payload)
                 assert wire.ClientFrame(request_id=peer.id + 1, publish=command).ByteSize() <= MAX_FRAME
                 request = await peer.send(publish=command)
@@ -351,17 +366,12 @@ async def check_limits(binary, directory):
                         assert (frame.publish_ack.queued, frame.publish_ack.skipped) == (1, 0)
 
             for size in (MAX_FRAME - 1, MAX_FRAME, MAX_FRAME + 1):
-                next_id = peer.id + 1
-
-                def input_size(payload):
-                    command = wire.StateWrite(json=payload)
-                    return wire.ClientFrame(request_id=next_id, state_write=command).ByteSize()
-
-                payload = sized_json(size, input_size, b'[{"address":{"boundary":true},"value":"', b'"}]')
+                payload = boundary_write(peer.id + 1, size)
                 try:
                     request = await peer.send(state_write=wire.StateWrite(json=payload))
                     if size <= MAX_FRAME:
                         assert await result(peer, request) == WRITE_OK
+                        committed = json.loads(payload)["edits"][0]["value"]
                     else:
                         await peer.receive()
                         raise AssertionError("oversized inbound envelope returned a response")
@@ -369,7 +379,7 @@ async def check_limits(binary, directory):
                     assert size == MAX_FRAME + 1 and error.code() == grpc.StatusCode.OUT_OF_RANGE, error.code()
         async with Peer(endpoint, OWNER, token) as verifier:
             stored = (await verifier.state_read([{"boundary": True}]).result())["results"]
-            assert stored == [{"status": "ok", "value": json.loads(payload)[0]["value"][:-1]}]
+            assert stored == [{"status": "ok", "value": committed}]
     print(f"Frames: {MAX_FRAME - 1}, {MAX_FRAME}, {MAX_FRAME + 1} protobuf bytes in each direction; "
           "inbound oversize OUT_OF_RANGE without commit; outbound oversize FRAME_TOO_LARGE without delivery")
 
