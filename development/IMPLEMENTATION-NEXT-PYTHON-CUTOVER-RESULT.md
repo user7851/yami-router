@@ -62,8 +62,50 @@ Push-Location $s
 Pop-Location
 ```
 
-## Linux и оставшийся интеграционный прогон
+## Linux: проверка установленного wheel
 
-В доступной VMware VM текущий SSH endpoint ответил, но не разрешил подключение без учётных данных (`Permission denied`). Последняя проверка: `ssh -o BatchMode=yes -o IdentityAgent=none -o IdentitiesOnly=yes -o IdentityFile=none -o StrictHostKeyChecking=accept-new -o "UserKnownHostsFile=$s/linux-vm-known-hosts" -o ConnectTimeout=5 user@192.168.223.205 'uname -sr; command -v python3; command -v uv; command -v nix; command -v cc'`. Запуска на Linux не было; scratch/venv/cache на VM не создавались. При доступном авторизованном сеансе Linux требует отдельного scratch/venv/cache и прогона установленного wheel, включая UDS.
+Для Linux использовалась NixOS VM (`Linux 6.18.66`, CPython `3.14.10`, `grpcio 1.86.1`, `protobuf 6.33.6`, `mcp 2.3.0`, `pytest 9.2.0`). Исходники переданы через SFTP из архива точной ревизии Python-среза:
 
-На объединённой ревизии нужно повторить проверки с настоящим бинарником на обеих платформах. Требуются production v2 listener, аутентифицированный bootstrap/access, lifecycle `Ready`/`PeerChanged` и `Activate`/`Call`/`Invoke`/`Complete`. Проверить перенос активных smoke на `next-*`, reconnect/state и очистку процессов в реальном supervisor, полный first-turn с перезапуском SQLite worker, а также Windows Console Unicode/Ctrl+C. Контролируемый Windows gRPC подтверждает Python-контракт, но не эти свойства production-сервера. Release assets, публикация и выбор размера multipart-части относятся к совместному cutover.
+```powershell
+git archive --format=tar --output="$s/revision.tar" ebae4c505dc4bfb91a9882506dd3a14195d6a768 pyproject.toml python/yami python/tests python/examples development/protocol
+```
+
+Команды в отдельном каталоге от `mktemp -d /tmp/yami-py-linux.XXXXXXXXXX` на VM (`$s` ниже — этот каталог; `revision.tar`, `fixture_router.py` и `check_entrypoints.py` переданы в него):
+
+```bash
+cd "$s"
+tar -xf revision.tar
+export TMPDIR="$s/tmp" PIP_CACHE_DIR="$s/cache" PYTHONUTF8=1 PIP_PROGRESS_BAR=off
+export LD_LIBRARY_PATH="$(dirname "$(cc -print-file-name=libstdc++.so.6)")${LD_LIBRARY_PATH:+:$LD_LIBRARY_PATH}"
+mkdir -p "$TMPDIR" "$PIP_CACHE_DIR" "$s/dist" "$s/run"
+python3 -m venv "$s/venv"
+p="$s/venv/bin/python"
+"$p" -m pip --isolated install --cache-dir "$PIP_CACHE_DIR" pytest 'setuptools>=77' wheel 'mcp>=2.3,<3' 'grpcio>=1.81.1,<2' 'protobuf>=6.33.5,<7'
+"$p" -m pip --isolated wheel --cache-dir "$PIP_CACHE_DIR" --no-build-isolation --no-deps --wheel-dir "$s/dist" "$s"
+"$p" -m pip --isolated install --cache-dir "$PIP_CACHE_DIR" --no-deps "$s"/dist/*.whl
+cd "$s/run"
+tests=()
+for f in "$s"/python/tests/test_*.py; do
+    case "${f##*/}" in
+        test_native_smoke.py|test_startup_config.py|test_diagnostics.py) ;;
+        *) tests+=("$f");;
+    esac
+done
+"$p" -I -B -m pytest -q -p no:cacheprovider "${tests[@]}"
+cat > "$s/router-fixture" <<'EOF'
+#!/bin/sh
+test "$#" -eq 1 && test "$1" -gt 1 || exit 64
+exec "$YAMI_TEST_PYTHON" -I -B "$YAMI_TEST_ROUTER" "$1"
+EOF
+chmod +x "$s/router-fixture"
+export YAMI_TEST_PYTHON="$p" YAMI_TEST_ROUTER="$s/fixture_router.py"
+"$p" -I -B "$s/check_entrypoints.py" "$s/router-fixture" "$s/python/examples/next-minimal.json"
+```
+
+Итог: установлен `yami-0.1.1-py3-none-any.whl`; **66 passed, 1 skipped, 44 subtests passed**. Пропущен Windows-only `test_stdin_cancellation_exits_with_pipe_open`. На NixOS для импорта бинарного wheel `grpcio` потребовался `libstdc++.so.6` из системного GCC; `LD_LIBRARY_PATH` задан только для прогона. Каталог на VM вместе с venv и cache удалён после завершения.
+
+Контролируемый сервер слушал реальный Unix domain socket, проверил PID родителя и EOF на bootstrap stdin. Установленный `yami.cli.launch` дождался `Ready` и подтверждения подписки; `yami` и `python -m yami.cli` выполнили по два хода с Unicode, CRLF и последней строкой без завершающего перевода. `--help` штатных worker-модулей прошёл, их функции совпали с Next-аналогами. MCP и SQLite дополнительно проверены в standalone suite.
+
+## Оставшийся интеграционный прогон
+
+На объединённой ревизии нужно повторить проверки с настоящим бинарником на обеих платформах. Требуются production v2 listener, аутентифицированный bootstrap/access, lifecycle `Ready`/`PeerChanged` и `Activate`/`Call`/`Invoke`/`Complete`. Проверить перенос активных smoke на `next-*`, reconnect/state и очистку процессов в реальном supervisor, полный first-turn с перезапуском SQLite worker, а также Windows Console Unicode/Ctrl+C. Контролируемый gRPC подтверждает Python-контракт, но не эти свойства production-сервера. Release assets, публикация и выбор размера multipart-части относятся к совместному cutover.
