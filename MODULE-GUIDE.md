@@ -221,4 +221,6 @@ The timeout is 1–300,000 ms from queueing the `Invoke`. An elapsed timeout or 
 
 After disconnect, stop old session handlers and rebuild from a fresh snapshot. Reapply subscriptions and state as appropriate. A still-running module can reconnect with its current token after the old connection closes; a supervised restart receives a fresh token. `Peer` instances are single-use and have no automatic reconnect or retry. There is no message replay or durable delivery.
 
+Cancelling a Python task waiting for a `Peer` request stops the local wait. If the write has already started, the router may still receive and act on the request; cancellation does not retract it or close the shared connection.
+
 Use the router's JSONL journal and the module's stderr to diagnose startup and delivery. The journal records metadata and outcomes without tokens or message bodies. This profile assumes trusted local processes: a private socket and tokens do not isolate code running under the same UID. Do not put secrets in shared variables or logs.
