@@ -14,3 +14,9 @@ Implement the [next RouterLink contract](protocol/routerlink-next.md) on the sta
 - [Wire contract proposal](IMPLEMENTATION-NEXT-WIRE.md): settle message and transfer behavior before changing the IDL.
 - [JSON tree core](IMPLEMENTATION-NEXT-STATE.md): implement the agreed, transport-independent state semantics.
 - [Client migration and measurement plan](IMPLEMENTATION-NEXT-MIGRATION-GATE.md): identify active consumers and define the cross-platform gate.
+
+## Integration work
+
+- [Next IDL and generated bindings](IMPLEMENTATION-NEXT-IDL.md): versioned, additive schema for the agreed work in progress before service and client cutover.
+- [Launcher and first-turn boundary](IMPLEMENTATION-NEXT-LAUNCHER.md): decide how to migrate the behaviors needed by the shipped consumers.
+- [Benchmark corpus](IMPLEMENTATION-NEXT-BENCH-CORPUS.md) and [measurement summaries](IMPLEMENTATION-NEXT-BENCH-METRICS.md): transport-independent tooling for the cross-platform gate.
