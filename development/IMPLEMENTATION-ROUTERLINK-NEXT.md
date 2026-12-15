@@ -23,4 +23,5 @@ Implement the [next RouterLink contract](protocol/routerlink-next.md) on the sta
 - [Server Connect and cutover](IMPLEMENTATION-NEXT-CONNECT.md): integrate state, transfer, routing and delivery before switching the shipped service.
 - [Launcher and first-turn boundary](IMPLEMENTATION-NEXT-LAUNCHER.md): decide how to migrate the behaviors needed by the shipped consumers.
 - [Active client capabilities](IMPLEMENTATION-NEXT-RUNTIME-COMPAT.md): design the migration of calls, session lifecycle and role rules.
+- [Coordinated cutover](IMPLEMENTATION-NEXT-CUTOVER.md): switch the production server and its consumers together, then verify the packaged result.
 - [Benchmark corpus](IMPLEMENTATION-NEXT-BENCH-CORPUS.md) and [measurement summaries](IMPLEMENTATION-NEXT-BENCH-METRICS.md): transport-independent tooling for the cross-platform gate.
