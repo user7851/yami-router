@@ -4,7 +4,7 @@ Use this guide to write a module, user interface, adapter (such as Yami MCP Clie
 
 ## 1. Install and configure
 
-Run on **x86-64 Linux with glibc 2.39+** for the prebuilt binary. Download `yami-router-linux-x86_64.tar.gz` and its `.sha256` file from [GitHub Releases](https://github.com/user7851/yami-agent/releases), then verify and extract it:
+Run on **x86-64 Linux with glibc 2.39+** for the prebuilt binary. Download `yami-router-linux-x86_64.tar.gz` and its `.sha256` file from [GitHub Releases](https://github.com/user7851/yami-router/releases), then verify and extract it:
 
 ```sh
 sha256sum -c yami-router-linux-x86_64.tar.gz.sha256
@@ -170,7 +170,7 @@ Expected output: `{'text': 'hello', 'locale': 'en'}`. To set initial variables a
 
 ## 3. Connect from any language
 
-Generate your client from [`router_link.proto`](development/protocol/router_link.proto) from the router release. If you received this guide by itself, get the `.proto` (or the source archive) from [the release](https://github.com/user7851/yami-agent/releases). The unrelated `router_module.proto` is not wire-compatible.
+Generate your client from [`router_link.proto`](development/protocol/router_link.proto) from the router release. If you received this guide by itself, get the `.proto` (or the source archive) from [the release](https://github.com/user7851/yami-router/releases). The unrelated `router_module.proto` is not wire-compatible.
 
 1. Read `YAMI_PARTICIPANT` (ID) and `YAMI_TOKEN` (credential) from the environment. On Linux, use `YAMI_SOCKET` to open a local gRPC channel over the Unix socket (for example `unix:/path/to/router.sock` with HTTP/2 authority `localhost`). On Windows, use `YAMI_ADDRESS` as the gRPC target (`127.0.0.1:<port>`). Neither transport uses TLS.
 2. Open the bidirectional `/yami.router.v1.RouterLink/Connect` stream. Within five seconds, send `ClientFrame.hello` with `participant`, `token`, `operations` (exact names permitted by `provide`), and `subscriptions` (filters). The `Hello` frame can have an empty ID. The first successful response is `Snapshot`, listing participants and visible variables. Duplicate simultaneous connections for the same ID are rejected; reconnects get a new `generation`.

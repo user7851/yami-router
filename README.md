@@ -6,7 +6,7 @@ User interfaces, adapters such as Yami MCP Client, and model cores all use the s
 
 ## Install and run
 
-Download the archive for your platform and its `.sha256` file from [GitHub Releases](https://github.com/user7851/yami-agent/releases). Neither binary requires Rust or Python when used with your own launcher.
+Download the archive for your platform and its `.sha256` file from [GitHub Releases](https://github.com/user7851/yami-router/releases). Neither binary requires Rust or Python when used with your own launcher.
 
 ### Linux x86-64 (glibc 2.39+)
 
@@ -78,3 +78,4 @@ cargo test --locked -p yami-router
 - [Module integration guide](MODULE-GUIDE.md): configuration, working examples, limits, and error handling.
 - [RouterLink v1 (`.proto`)](development/protocol/router_link.proto): wire contract for generating clients.
 - [Router specification](development/router-platform-specification.md): launcher contract, lifecycle, and protocol guarantees.
+- [Implementation plan](development/IMPLEMENTATION-PLAN.md): current work and verification status.
