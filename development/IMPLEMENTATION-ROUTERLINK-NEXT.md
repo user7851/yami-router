@@ -13,6 +13,8 @@ Implement the [next RouterLink contract](protocol/routerlink-next.md) on the sta
 
 The coordinated cutover is integrated in the local candidate. The [migration gate audit](IMPLEMENTATION-NEXT-MIGRATION-GATE-AUDIT.md) records the remaining release checks: observed delivery latency exceeds the paired budget on both platforms, and Linux also exceeds the router RSS budget. The [Linux StateWrite fast-path comparison](IMPLEMENTATION-NEXT-BENCH-LINUX-STATEWRITE-FAST-PATH.md) reduced preparation and delivery latency in one shared run; that run still exceeded both budgets. Live transfer coverage and CI for an exact release revision remain open. The 64 KiB setting is provisional.
 
+The first complete live transfer series passed [10 of 12 cases on Linux](IMPLEMENTATION-NEXT-LINUX-LIVE-F-CB07709.md) and [9 of 12 on Windows](IMPLEMENTATION-NEXT-TRANSFER-WINDOWS-5A1DBE0.md); both passed the full-frame boundary checks. In the [instrumented Windows L/8 repeat](IMPLEMENTATION-NEXT-WINDOWS-L8-TCP-CAUSAL-D173C8B.md), the final part had already entered the outbound slot before the router received the publish. The client still observed a failure under the current live ordering criterion. The [Linux cleanup diagnostic](IMPLEMENTATION-NEXT-LINUX-ENDURANCE-SMALL-QUEUE.md) verified occupied router-owned buffers and queues in three forced cycles; the 100-interruption check at the selected default remains open.
+
 ## First implementation wave
 
 - [Wire contract proposal](IMPLEMENTATION-NEXT-WIRE.md): settle message and transfer behavior before changing the IDL.
