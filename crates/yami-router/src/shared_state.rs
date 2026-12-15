@@ -1,10 +1,10 @@
 use std::sync::Arc;
 
-use serde_json::{Map, Value};
+use serde_json::{Map, Value, json};
 
 const SUBSCRIPTIONS: &[&str] = &["router", "subscriptions"];
 
-#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+#[derive(Clone, Copy, Debug, PartialEq, Eq, PartialOrd, Ord)]
 pub(super) enum Segment<'a> {
     Key(&'a str),
     AnyKey,
@@ -14,7 +14,6 @@ pub(super) enum Segment<'a> {
 #[derive(Debug, PartialEq, Eq)]
 pub(super) enum EditError {
     Protected,
-    WildcardProtectionPending,
     IndexInDelete,
     NotAnObject,
 }
@@ -26,7 +25,7 @@ pub(super) struct SharedState {
 impl Default for SharedState {
     fn default() -> Self {
         Self {
-            root: Arc::new(Value::Object(Map::new())),
+            root: Arc::new(json!({"router": {"subscriptions": {}}})),
         }
     }
 }
@@ -77,6 +76,10 @@ pub(super) struct Snapshot(Arc<Value>);
 type Branch<'a> = (Vec<Segment<'a>>, &'a Value);
 
 impl Snapshot {
+    pub(super) fn root(&self) -> &Value {
+        &self.0
+    }
+
     /// Returns whole matched branches at concrete paths, without choosing a
     /// response envelope or a representation for partial arrays.
     pub(super) fn read<'a>(&'a self, path: &[Segment<'a>]) -> Vec<Branch<'a>> {
@@ -173,10 +176,9 @@ fn delete_at(root: &mut Value, path: &[Segment<'_>]) -> Result<usize, EditError>
     let mut targets = Vec::new();
     for (concrete, _) in read_branches(root, path) {
         let keys = concrete.iter().map(key);
-        // The owner cannot publish a protected deletion, and the mixed-match
-        // policy has yet to be defined. Leave the entire selection untouched.
+        // Check all concrete matches before deleting any of them.
         if wildcard && touches_subscriptions(keys.clone()) {
-            return Err(EditError::WildcardProtectionPending);
+            return Err(EditError::Protected);
         }
         targets.push(keys.map(str::to_owned).collect::<Vec<_>>());
     }
@@ -297,15 +299,20 @@ mod tests {
             ]),
             [Ok(1), Err(EditError::Protected), Ok(1)]
         );
-        assert_eq!(before.read(&[]), [(vec![], &json!({}))]);
+        assert_eq!(
+            before.read(&[]),
+            [(vec![], &json!({"router": {"subscriptions": {}}}))]
+        );
         assert_eq!(
             after_writes.read(&[]),
-            [(vec![], &json!({"app": {"item": 1, "other": 2}}))]
+            [(
+                vec![],
+                &json!({"app": {"item": 1, "other": 2}, "router": {"subscriptions": {}}})
+            )]
         );
-        assert_eq!(state.snapshot().read(&[]), [(vec![], &json!({"app": {}}))]);
         assert_eq!(
-            SharedState::default().snapshot().read(&[]),
-            [(vec![], &json!({}))]
+            state.snapshot().read(&[]),
+            [(vec![], &json!({"app": {}, "router": {"subscriptions": {}}}))]
         );
     }
 
@@ -359,17 +366,14 @@ mod tests {
     }
 
     #[test]
-    fn wildcard_delete_defers_a_selection_overlapping_the_mirror() {
+    fn wildcard_delete_rejects_a_selection_overlapping_the_mirror() {
         let root = json!({"router": {"subscriptions": [], "status": true}, "app": 1});
         let mut state = SharedState {
             root: root.clone().into(),
         };
         assert_eq!(
             state.delete_batch([[AnyKey].as_slice(), [Key("router"), AnyKey].as_slice()]),
-            [
-                Err(EditError::WildcardProtectionPending),
-                Err(EditError::WildcardProtectionPending)
-            ]
+            [Err(EditError::Protected), Err(EditError::Protected)]
         );
         assert_eq!(state.snapshot().read(&[]), [(vec![], &root)]);
     }

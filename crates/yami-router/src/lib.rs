@@ -18,9 +18,13 @@ use tokio::time::Instant;
 use tokio_stream::Stream;
 use tonic::{Request, Response, Status, Streaming};
 
-// Compiled in tests until RouterLink Next supplies the state owner.
+// Compiled in tests until RouterLink Next supplies the owner.
+#[cfg(test)]
+mod next_routing;
 #[cfg(test)]
 mod shared_state;
+#[cfg(test)]
+mod state_codec;
 #[cfg(test)]
 mod tests;
 #[cfg(test)]
