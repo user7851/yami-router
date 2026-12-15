@@ -12,7 +12,7 @@ use serde_json::json;
 use tokio::{process::Command, sync::watch, task::JoinSet};
 use yami_router::{Access, Journal, MAX_FRAME, Router};
 
-use crate::platform;
+use crate::{listener, platform};
 
 #[derive(Deserialize)]
 #[serde(deny_unknown_fields)]
@@ -76,25 +76,13 @@ async fn serve(config: Bootstrap) -> Result<(), Box<dyn std::error::Error>> {
     }
     let router = Router::new(config.owner, tokens.clone(), access, journal.clone())?;
     #[cfg(target_os = "linux")]
-    let listener = tokio::net::UnixListener::bind(&config.socket)?;
+    let (incoming, _socket) = listener::bind(&config.socket)?;
     #[cfg(target_os = "linux")]
-    let _socket = SocketFile(&config.socket);
-    #[cfg(target_os = "linux")]
-    let (endpoint, incoming) = {
-        use std::os::unix::fs::PermissionsExt;
-        std::fs::set_permissions(&config.socket, std::fs::Permissions::from_mode(0o600))?;
-        (
-            config.socket.as_os_str().to_owned(),
-            tokio_stream::wrappers::UnixListenerStream::new(listener),
-        )
-    };
+    let endpoint = config.socket.as_os_str().to_owned();
     #[cfg(windows)]
     let (endpoint, incoming) = {
-        let listener = tokio::net::TcpListener::bind((std::net::Ipv4Addr::LOCALHOST, 0)).await?;
-        (
-            std::ffi::OsString::from(listener.local_addr()?.to_string()),
-            tokio_stream::wrappers::TcpListenerStream::new(listener),
-        )
+        let (incoming, address) = listener::bind().await?;
+        (std::ffi::OsString::from(address.to_string()), incoming)
     };
     journal.record("ok", "router.start", json!({}));
     {
@@ -151,16 +139,6 @@ async fn serve(config: Bootstrap) -> Result<(), Box<dyn std::error::Error>> {
     );
     result?;
     Ok(())
-}
-
-#[cfg(target_os = "linux")]
-struct SocketFile<'a>(&'a std::path::Path);
-
-#[cfg(target_os = "linux")]
-impl Drop for SocketFile<'_> {
-    fn drop(&mut self) {
-        let _ = std::fs::remove_file(self.0);
-    }
 }
 
 async fn supervise(

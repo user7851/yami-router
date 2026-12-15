@@ -1,0 +1,296 @@
+use std::{
+    collections::BTreeMap,
+    future::Future,
+    pin::Pin,
+    sync::{Arc, Mutex},
+    task::{Context, Poll},
+    time::Duration,
+};
+
+use prost::Message;
+use router_protocol::link_next::{self as wire, client_frame::Body as Input, server_frame::Body};
+use serde_json::Value;
+use tokio::sync::{mpsc, watch};
+use tokio_stream::Stream;
+use tonic::{Request, Response, Status, Streaming};
+
+use super::{
+    next_routing::{Routing, Session},
+    shared_state::SharedState,
+};
+
+mod connection;
+mod tests;
+
+const FRAME_LIMIT: usize = 8 * 1024 * 1024;
+const SMALL_QUEUE: usize = 64;
+
+type Outbound = Result<wire::ServerFrame, Status>;
+type Stop = watch::Sender<Option<Status>>;
+
+#[derive(Clone)]
+struct NextRouter {
+    owner: Arc<Mutex<Owner>>,
+    part_bytes: usize,
+    idle: Duration,
+}
+
+struct Owner {
+    credentials: BTreeMap<String, String>,
+    generation: u64,
+    peers: BTreeMap<String, Peer>,
+    routing: Routing,
+    routing_revision: u64,
+    state: SharedState,
+    state_revision: u64,
+}
+
+struct Peer {
+    session: Session,
+    generation: u64,
+    small: mpsc::Sender<Arc<wire::ServerFrame>>,
+    stop: Stop,
+}
+
+#[derive(Clone)]
+struct Accepted {
+    session: Session,
+    generation: u64,
+}
+
+struct StateVersion {
+    state: SharedState,
+    routing: Routing,
+    revisions: (u64, u64),
+}
+
+impl StateVersion {
+    fn materialize(mut self) -> SharedState {
+        self.state.set_subscriptions(self.routing.subscriptions());
+        self.state
+    }
+}
+
+impl NextRouter {
+    fn new(credentials: BTreeMap<String, String>, part_bytes: usize, idle: Duration) -> Self {
+        assert!(part_bytes > 0 && !idle.is_zero());
+        assert!(super::valid_credentials(&credentials));
+        Self {
+            owner: Arc::new(Mutex::new(Owner {
+                credentials,
+                generation: 0,
+                peers: BTreeMap::new(),
+                routing: Routing::default(),
+                routing_revision: 0,
+                state: SharedState::default(),
+                state_revision: 0,
+            })),
+            part_bytes: part_bytes.min(FRAME_LIMIT),
+            idle,
+        }
+    }
+
+    fn service(self) -> wire::router_link_server::RouterLinkServer<Self> {
+        wire::router_link_server::RouterLinkServer::new(self)
+            .max_decoding_message_size(FRAME_LIMIT)
+            .max_encoding_message_size(FRAME_LIMIT)
+    }
+}
+
+impl Owner {
+    fn admit(
+        &mut self,
+        hello: wire::Hello,
+        small: mpsc::Sender<Arc<wire::ServerFrame>>,
+        stop: Stop,
+    ) -> Result<(Accepted, wire::Ready), Status> {
+        let wire::Hello { participant, token } = hello;
+        if !super::valid_name(&participant) || self.credentials.get(&participant) != Some(&token) {
+            return Err(Status::unauthenticated("invalid participant credentials"));
+        }
+        if self.peers.contains_key(&participant) {
+            return Err(Status::already_exists("participant connected"));
+        }
+        let generation = self
+            .generation
+            .checked_add(1)
+            .ok_or_else(|| Status::resource_exhausted("session generations exhausted"))?;
+        let session = self
+            .routing
+            .connect(&participant)
+            .expect("peer and routing agree");
+        self.generation = generation;
+        self.routing_revision += 1;
+        self.peers.insert(
+            participant,
+            Peer {
+                session: session.clone(),
+                generation,
+                small,
+                stop,
+            },
+        );
+        let peers = self
+            .peers
+            .iter()
+            .map(|(participant, peer)| wire::Presence {
+                peer: Some(wire::PeerRef {
+                    participant: participant.clone(),
+                    generation: peer.generation,
+                }),
+                phase: wire::Phase::Connected as i32,
+                operations: Vec::new(),
+            })
+            .collect();
+        Ok((
+            Accepted {
+                session,
+                generation,
+            },
+            wire::Ready { generation, peers },
+        ))
+    }
+
+    fn active(&self, session: &Session) -> bool {
+        self.peers
+            .get(session.participant())
+            .is_some_and(|peer| peer.session.is_same(session))
+    }
+
+    fn disconnect(&mut self, session: &Session) -> Option<Peer> {
+        if !self.routing.disconnect(session) {
+            return None;
+        }
+        self.routing_revision += 1;
+        self.peers.remove(session.participant())
+    }
+
+    fn revisions(&self) -> (u64, u64) {
+        (self.state_revision, self.routing_revision)
+    }
+
+    fn state_version(&self) -> StateVersion {
+        StateVersion {
+            state: self.state.clone(),
+            routing: self.routing.clone(),
+            revisions: self.revisions(),
+        }
+    }
+
+    fn publish(
+        &mut self,
+        recipients: Vec<Session>,
+        delivery: Arc<wire::ServerFrame>,
+    ) -> wire::PublishAck {
+        let mut ack = wire::PublishAck::default();
+        for recipient in recipients {
+            let peer = &self.peers[recipient.participant()];
+            if peer.small.try_send(Arc::clone(&delivery)).is_ok() {
+                ack.queued += 1;
+            } else {
+                ack.skipped += 1;
+                if let Some(peer) = self.disconnect(&recipient) {
+                    peer.stop
+                        .send_replace(Some(Status::resource_exhausted("outbound queue full")));
+                }
+            }
+        }
+        ack
+    }
+}
+
+fn frame(id: u64, body: Body) -> wire::ServerFrame {
+    wire::ServerFrame {
+        request_id: id,
+        body: Some(body),
+    }
+}
+
+/// Fatal shutdown takes priority over a buffered outbound frame. Ordinary EOF
+/// closes the producer; dropping the response also wakes the connection driver.
+struct Responses {
+    out: mpsc::Receiver<Outbound>,
+    stop: Option<Pin<Box<dyn Future<Output = Option<Status>> + Send>>>,
+    ended: bool,
+}
+
+impl Stream for Responses {
+    type Item = Outbound;
+
+    fn poll_next(mut self: Pin<&mut Self>, cx: &mut Context<'_>) -> Poll<Option<Outbound>> {
+        if self.ended {
+            return Poll::Ready(None);
+        }
+        if let Some(Poll::Ready(status)) = self.stop.as_mut().map(|stop| stop.as_mut().poll(cx)) {
+            self.stop = None;
+            if let Some(status) = status {
+                self.ended = true;
+                self.out.close();
+                return Poll::Ready(Some(Err(status)));
+            }
+        }
+        self.out.poll_recv(cx)
+    }
+}
+
+#[tonic::async_trait]
+impl wire::router_link_server::RouterLink for NextRouter {
+    type ConnectStream = Responses;
+
+    async fn connect(
+        &self,
+        request: Request<Streaming<wire::ClientFrame>>,
+    ) -> Result<Response<Responses>, Status> {
+        let mut incoming = request.into_inner();
+        let first = tokio::time::timeout(Duration::from_secs(5), incoming.message())
+            .await
+            .map_err(|_| Status::deadline_exceeded("hello timeout"))??;
+        let Some(wire::ClientFrame {
+            request_id: 0,
+            body: Some(Input::Hello(hello)),
+        }) = first
+        else {
+            return Err(Status::invalid_argument(
+                "hello with request ID zero required",
+            ));
+        };
+        let (small, small_rx) = mpsc::channel(SMALL_QUEUE);
+        let (out, out_rx) = mpsc::channel(1);
+        let (stop, mut stopped) = watch::channel(None);
+        let (accepted, ready) =
+            self.owner
+                .lock()
+                .unwrap()
+                .admit(hello, small.clone(), stop.clone())?;
+        let ready = frame(0, Body::Ready(ready));
+        if ready.encoded_len() > FRAME_LIMIT {
+            self.owner.lock().unwrap().disconnect(&accepted.session);
+            return Err(Status::resource_exhausted("ready frame exceeds limit"));
+        }
+        out.try_send(Ok(ready)).expect("empty response queue");
+        let connection = connection::Connection::new(self.clone(), accepted, small);
+        tokio::spawn(connection.run(incoming, small_rx, out, stop));
+        Ok(Response::new(Responses {
+            out: out_rx,
+            stop: Some(Box::pin(async move {
+                stopped
+                    .wait_for(|status| status.is_some())
+                    .await
+                    .ok()
+                    .and_then(|status| status.clone())
+            })),
+            ended: false,
+        }))
+    }
+}
+
+fn delivery(sender: &Accepted, json: Vec<u8>) -> wire::ServerFrame {
+    frame(
+        0,
+        Body::Delivery(wire::Delivery {
+            sender: sender.session.participant().into(),
+            sender_generation: sender.generation,
+            json,
+        }),
+    )
+}

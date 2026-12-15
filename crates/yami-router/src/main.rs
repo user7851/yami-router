@@ -1,3 +1,5 @@
+#[cfg(any(target_os = "linux", windows))]
+mod listener;
 #[cfg(target_os = "linux")]
 #[path = "linux.rs"]
 mod platform;

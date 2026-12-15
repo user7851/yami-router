@@ -1,0 +1,662 @@
+use std::collections::{BTreeMap, VecDeque};
+
+use tokio::{
+    task::JoinSet,
+    time::{Instant, sleep_until},
+};
+
+use super::*;
+use crate::{
+    next_routing::{Change, ChangeError, ChangeStatus, PreparedChange},
+    state_codec::{self, CommandError},
+    upload_staging::{PartStatus, UploadError, UploadStaging},
+};
+
+use wire::{CancelStatus, ErrorCode};
+
+type Small = Arc<wire::ServerFrame>;
+const MAX_OPERATIONS: usize = 64;
+
+pub(super) struct Connection {
+    router: NextRouter,
+    accepted: Accepted,
+    small: mpsc::Sender<Small>,
+    high_water: u64,
+    pending: BTreeMap<u64, Operation>,
+    results: VecDeque<u64>,
+    prefer_result: bool,
+    workers: JoinSet<Work>,
+}
+
+struct Operation {
+    kind: Kind,
+    deadline: Option<Instant>,
+    result: Option<ResultParts>,
+}
+
+enum Kind {
+    Read,
+    Upload(UploadStaging),
+    PreparingUpload,
+    InlineWrite,
+    Other,
+    Committed { upload: bool },
+}
+
+struct ResultParts {
+    json: Vec<u8>,
+    offset: usize,
+    index: u64,
+}
+
+#[derive(Clone)]
+struct Edit {
+    json: Arc<Vec<u8>>,
+    delete: bool,
+}
+
+enum Work {
+    Read(u64, Result<Vec<u8>, CommandError>),
+    Edit(u64, Edit, (u64, u64), EditResult),
+    Change(u64, Result<PreparedChange, ErrorCode>),
+    Publish(u64, Result<(Arc<wire::ServerFrame>, Value), ErrorCode>),
+    Match(u64, Arc<wire::ServerFrame>, Value, u64, Vec<Session>),
+}
+
+type EditResult = Result<(SharedState, Vec<u8>), CommandError>;
+
+impl Connection {
+    pub(super) fn new(router: NextRouter, accepted: Accepted, small: mpsc::Sender<Small>) -> Self {
+        Self {
+            router,
+            accepted,
+            small,
+            high_water: 0,
+            pending: BTreeMap::new(),
+            results: VecDeque::new(),
+            prefer_result: false,
+            workers: JoinSet::new(),
+        }
+    }
+
+    pub(super) async fn run(
+        mut self,
+        mut incoming: Streaming<wire::ClientFrame>,
+        mut small: mpsc::Receiver<Small>,
+        out: mpsc::Sender<Outbound>,
+        stop: Stop,
+    ) {
+        let mut stopped = stop.subscribe();
+        let mut waiting_small = None;
+        let outcome = loop {
+            // Keep at most one lookahead small frame and one writer slot. The
+            // result deque contains IDs, not encoded parts.
+            if waiting_small.is_none() {
+                waiting_small = small.try_recv().ok();
+            }
+            let deadline = self.pending.values().filter_map(|op| op.deadline).min();
+            let transition = tokio::select! {
+                _ = out.closed() => break Ok(()),
+                _ = stopped.wait_for(|value| value.is_some()) => break Ok(()),
+                inbound = incoming.message() => match inbound {
+                    Ok(Some(frame)) => self.receive(frame),
+                    Ok(None) => break Ok(()),
+                    Err(error) => break Err(error),
+                },
+                work = self.workers.join_next(), if !self.workers.is_empty() => match work {
+                    Some(Ok(work)) => self.complete(work),
+                    _ => Err(Status::internal("request worker failed")),
+                },
+                _ = wait_deadline(deadline) => self.expire(),
+                msg = small.recv(), if waiting_small.is_none() => {
+                    waiting_small = msg;
+                    Ok(())
+                },
+                slot = out.reserve(), if waiting_small.is_some() || !self.results.is_empty() => {
+                    let Ok(slot) = slot else { break Ok(()); };
+                    if let Some(frame) = self.next_outbound(&mut waiting_small) {
+                        slot.send(Ok(frame));
+                    }
+                    Ok(())
+                }
+            };
+            if let Err(error) = transition {
+                break Err(error);
+            }
+        };
+        // Forget this generation before releasing pending work. CPU workers
+        // operate on detached inputs, and only this driver can commit.
+        let disconnected = self
+            .router
+            .owner
+            .lock()
+            .unwrap()
+            .disconnect(&self.accepted.session);
+        drop(disconnected);
+        if let Err(error) = outcome {
+            stop.send_if_modified(|current| {
+                if current.is_none() {
+                    *current = Some(error);
+                    true
+                } else {
+                    false
+                }
+            });
+        }
+    }
+
+    fn receive(
+        &mut self,
+        wire::ClientFrame {
+            request_id: id,
+            body,
+        }: wire::ClientFrame,
+    ) -> Result<(), Status> {
+        let body = body.ok_or_else(|| Status::invalid_argument("missing frame body"))?;
+        if let Input::UploadPart(chunk) = body {
+            return self.upload_part(id, chunk);
+        }
+        if id <= self.high_water || matches!(body, Input::Hello(_)) {
+            return Err(Status::invalid_argument(
+                "invalid new request ID or unexpected hello",
+            ));
+        }
+        self.high_water = id;
+        match body {
+            Input::Cancel(cancel) => self.cancel(id, cancel.target_id),
+            Input::Activate(_) | Input::Call(_) | Input::Complete(_) => {
+                self.error(id, ErrorCode::InvalidCommand)
+            }
+            _ if self.pending.len() >= MAX_OPERATIONS || self.workers.len() >= MAX_OPERATIONS => {
+                self.error(id, ErrorCode::ResourceExhausted)
+            }
+            Input::StateRead(read) => {
+                self.begin(id, Kind::Read, true);
+                let version = self.router.owner.lock().unwrap().state_version();
+                self.workers.spawn_blocking(move || {
+                    Work::Read(
+                        id,
+                        state_codec::read(&version.materialize().snapshot(), &read.json),
+                    )
+                });
+                Ok(())
+            }
+            Input::StateWrite(write) => match write.input {
+                Some(wire::state_write::Input::Json(json)) => self.start_edit(id, json, false),
+                Some(wire::state_write::Input::UploadBytes(bytes)) => {
+                    match UploadStaging::new(bytes) {
+                        Ok(staging) => {
+                            self.begin(id, Kind::Upload(staging), true);
+                            Ok(())
+                        }
+                        Err(error) => self.error(id, upload_error(error)),
+                    }
+                }
+                None => self.error(id, ErrorCode::InvalidCommand),
+            },
+            Input::StateDelete(delete) => self.start_edit(id, delete.json, true),
+            Input::SubscriptionChange(change) => {
+                self.begin(id, Kind::Other, false);
+                self.workers
+                    .spawn_blocking(move || Work::Change(id, prepare_change(change)));
+                Ok(())
+            }
+            Input::Publish(publish) => {
+                self.begin(id, Kind::Other, false);
+                let sender = self.accepted.clone();
+                self.workers.spawn_blocking(move || {
+                    Work::Publish(id, prepare_publish(&sender, publish.json))
+                });
+                Ok(())
+            }
+            Input::Hello(_) | Input::UploadPart(_) => unreachable!("handled above"),
+        }
+    }
+
+    fn begin(&mut self, id: u64, kind: Kind, timeout: bool) {
+        self.pending.insert(
+            id,
+            Operation {
+                kind,
+                deadline: timeout.then(|| Instant::now() + self.router.idle),
+                result: None,
+            },
+        );
+    }
+
+    fn start_edit(&mut self, id: u64, json: Vec<u8>, delete: bool) -> Result<(), Status> {
+        self.begin(
+            id,
+            if delete {
+                Kind::Other
+            } else {
+                Kind::InlineWrite
+            },
+            false,
+        );
+        self.edit(
+            id,
+            Edit {
+                json: Arc::new(json),
+                delete,
+            },
+        );
+        Ok(())
+    }
+
+    fn edit(&mut self, id: u64, edit: Edit) {
+        let version = self.router.owner.lock().unwrap().state_version();
+        self.workers.spawn_blocking(move || {
+            let revisions = version.revisions;
+            let mut state = version.materialize();
+            let json = if edit.delete {
+                state_codec::delete(&mut state, &edit.json)
+            } else {
+                state_codec::write(&mut state, &edit.json)
+            };
+            Work::Edit(id, edit, revisions, json.map(|json| (state, json)))
+        });
+    }
+
+    fn match_publication(&mut self, id: u64, frame: Arc<wire::ServerFrame>, document: Value) {
+        let (routing, revision) = {
+            let owner = self.router.owner.lock().unwrap();
+            (owner.routing.clone(), owner.routing_revision)
+        };
+        self.workers.spawn_blocking(move || {
+            let recipients = routing.recipients(&document);
+            Work::Match(id, frame, document, revision, recipients)
+        });
+    }
+
+    fn upload_part(&mut self, id: u64, chunk: wire::Chunk) -> Result<(), Status> {
+        if id == 0 || id > self.high_water {
+            return Err(Status::invalid_argument(
+                "upload part without prior request",
+            ));
+        }
+        let Some(op) = self.pending.get_mut(&id) else {
+            return Ok(());
+        };
+        if op
+            .deadline
+            .is_some_and(|deadline| deadline <= Instant::now())
+            && matches!(&op.kind, Kind::Upload(_) | Kind::PreparingUpload)
+        {
+            self.forget(id);
+            return self.error(id, ErrorCode::TransferTimeout);
+        }
+        let staging = match &mut op.kind {
+            Kind::Upload(staging) => staging,
+            Kind::PreparingUpload => return self.failed(id, ErrorCode::InvalidMultipart),
+            Kind::Committed { upload: true } => return Ok(()),
+            _ => {
+                return Err(Status::invalid_argument(
+                    "upload part for another active operation",
+                ));
+            }
+        };
+        match staging.push(chunk.index, &chunk.data, chunk.last) {
+            Ok(status) => {
+                op.deadline = Some(Instant::now() + self.router.idle);
+                if status == PartStatus::Complete {
+                    let json = staging.take_document().expect("complete staging");
+                    op.kind = Kind::PreparingUpload;
+                    self.edit(
+                        id,
+                        Edit {
+                            json: Arc::new(json),
+                            delete: false,
+                        },
+                    );
+                }
+                Ok(())
+            }
+            Err(error) => self.failed(id, upload_error(error)),
+        }
+    }
+
+    fn cancel(&mut self, id: u64, target: u64) -> Result<(), Status> {
+        if target == 0 || target >= id {
+            return self.error(id, ErrorCode::InvalidCommand);
+        }
+        let timed_out = self.pending.get(&target).is_some_and(|op| {
+            op.deadline
+                .is_some_and(|deadline| deadline <= Instant::now())
+        });
+        if timed_out {
+            self.failed(target, ErrorCode::TransferTimeout)?;
+        }
+        let status = match self.pending.get(&target).map(|op| &op.kind) {
+            None | Some(Kind::Committed { .. }) => CancelStatus::NotActive,
+            Some(Kind::Other) => CancelStatus::NotCancellable,
+            Some(_) => {
+                self.forget(target);
+                self.error(target, ErrorCode::Cancelled)?;
+                CancelStatus::Cancelled
+            }
+        };
+        self.send_small(
+            id,
+            Body::CancelAck(wire::CancelAck {
+                status: status as i32,
+            }),
+        )
+    }
+
+    fn expire(&mut self) -> Result<(), Status> {
+        let now = Instant::now();
+        let expired: Vec<_> = self
+            .pending
+            .iter()
+            .filter_map(|(&id, op)| op.deadline.filter(|deadline| *deadline <= now).map(|_| id))
+            .collect();
+        for id in expired {
+            self.forget(id);
+            self.error(id, ErrorCode::TransferTimeout)?;
+        }
+        Ok(())
+    }
+
+    fn forget(&mut self, id: u64) {
+        self.pending.remove(&id);
+        self.results.retain(|queued| *queued != id);
+    }
+
+    fn complete(&mut self, work: Work) -> Result<(), Status> {
+        let id = match &work {
+            Work::Read(id, _)
+            | Work::Edit(id, ..)
+            | Work::Change(id, _)
+            | Work::Publish(id, _)
+            | Work::Match(id, ..) => *id,
+        };
+        let Some(op) = self.pending.get(&id) else {
+            return Ok(());
+        };
+        if op
+            .deadline
+            .is_some_and(|deadline| deadline <= Instant::now())
+        {
+            self.forget(id);
+            return self.error(id, ErrorCode::TransferTimeout);
+        }
+        match work {
+            Work::Read(_, result) => match result {
+                Ok(json) => self.ready_result(id, json),
+                Err(error) => self.failed(id, command_error(error))?,
+            },
+            Work::Edit(_, edit, revisions, result) => match result {
+                Ok((state, json)) => {
+                    let mut owner = self.router.owner.lock().unwrap();
+                    if !owner.active(&self.accepted.session) {
+                        return Err(Status::aborted("session no longer active"));
+                    }
+                    if revisions != owner.revisions() {
+                        drop(owner);
+                        self.edit(id, edit);
+                        return Ok(());
+                    }
+                    let previous = std::mem::replace(&mut owner.state, state);
+                    owner.state_revision += 1;
+                    let op = self.pending.get_mut(&id).unwrap();
+                    op.kind = Kind::Committed {
+                        upload: matches!(op.kind, Kind::PreparingUpload),
+                    };
+                    op.deadline = None;
+                    drop(owner);
+                    drop(previous);
+                    self.ready_result(id, json);
+                }
+                Err(error) => self.failed(id, command_error(error))?,
+            },
+            Work::Change(_, result) => match result {
+                Ok(change) => {
+                    let status = {
+                        let mut owner = self.router.owner.lock().unwrap();
+                        let status = owner.routing.apply(&self.accepted.session, change);
+                        if status == Ok(ChangeStatus::Ok) {
+                            owner.routing_revision += 1;
+                        }
+                        status
+                    };
+                    match status {
+                        Ok(status) => {
+                            self.forget(id);
+                            let status = match status {
+                                ChangeStatus::Ok => wire::ChangeStatus::Ok,
+                                ChangeStatus::NoChange => wire::ChangeStatus::NoChange,
+                                ChangeStatus::NotFound => wire::ChangeStatus::NotFound,
+                            };
+                            self.send_small(
+                                id,
+                                Body::ChangeAck(wire::ChangeAck {
+                                    status: status as i32,
+                                }),
+                            )?;
+                        }
+                        Err(error) => self.failed(id, change_error(error))?,
+                    }
+                }
+                Err(error) => self.failed(id, error)?,
+            },
+            Work::Publish(_, result) => match result {
+                Ok((frame, document)) => self.match_publication(id, frame, document),
+                Err(error) => self.failed(id, error)?,
+            },
+            Work::Match(_, delivery, document, revision, recipients) => {
+                let mut owner = self.router.owner.lock().unwrap();
+                if !owner.active(&self.accepted.session) {
+                    return Err(Status::aborted("session no longer active"));
+                }
+                if revision != owner.routing_revision {
+                    drop(owner);
+                    self.match_publication(id, delivery, document);
+                    return Ok(());
+                }
+                let ack = owner.publish(recipients, delivery);
+                drop(owner);
+                self.forget(id);
+                self.send_small(id, Body::PublishAck(ack))?;
+            }
+        }
+        Ok(())
+    }
+
+    fn ready_result(&mut self, id: u64, json: Vec<u8>) {
+        self.pending.get_mut(&id).unwrap().result = Some(ResultParts {
+            json,
+            offset: 0,
+            index: 0,
+        });
+        self.results.push_back(id);
+    }
+
+    fn failed(&mut self, id: u64, error: ErrorCode) -> Result<(), Status> {
+        self.forget(id);
+        self.error(id, error)
+    }
+
+    fn error(&self, id: u64, error: ErrorCode) -> Result<(), Status> {
+        self.send_small(
+            id,
+            Body::RequestError(wire::RequestError { code: error as i32 }),
+        )
+    }
+
+    fn send_small(&self, id: u64, body: Body) -> Result<(), Status> {
+        self.small
+            .try_send(Arc::new(frame(id, body)))
+            .map_err(|_| Status::resource_exhausted("outbound queue full"))
+    }
+
+    fn next_outbound(&mut self, small: &mut Option<Small>) -> Option<wire::ServerFrame> {
+        if (!self.prefer_result || self.results.is_empty())
+            && let Some(frame) = small.take()
+        {
+            self.prefer_result = true;
+            return Some(Arc::unwrap_or_clone(frame));
+        }
+        let id = self.results.pop_front()?;
+        let op = self.pending.get_mut(&id).unwrap();
+        if op
+            .deadline
+            .is_some_and(|deadline| deadline <= Instant::now())
+        {
+            self.forget(id);
+            return Some(frame(
+                id,
+                Body::RequestError(wire::RequestError {
+                    code: ErrorCode::TransferTimeout as i32,
+                }),
+            ));
+        }
+        let parts = op.result.as_mut().unwrap();
+        let chunk = parts.next(id, self.router.part_bytes);
+        if chunk.last {
+            self.pending.remove(&id);
+        } else {
+            if op.deadline.is_some() {
+                op.deadline = Some(Instant::now() + self.router.idle);
+            }
+            self.results.push_back(id);
+        }
+        self.prefer_result = false;
+        Some(frame(id, Body::ResultPart(chunk)))
+    }
+}
+
+async fn wait_deadline(deadline: Option<Instant>) {
+    match deadline {
+        Some(deadline) => sleep_until(deadline).await,
+        None => std::future::pending().await,
+    }
+}
+
+impl ResultParts {
+    fn next(&mut self, id: u64, preferred: usize) -> wire::Chunk {
+        let remaining = self.json.len() - self.offset;
+        let mut size = remaining.min(preferred);
+        if result_size(id, self.index, size, size == remaining) > FRAME_LIMIT {
+            // If a final chunk did not fit, only non-final sizes are candidates.
+            let mut fits = 1;
+            let mut upper = size - 1;
+            while fits < upper {
+                let middle = fits + (upper - fits).div_ceil(2);
+                if result_size(id, self.index, middle, false) <= FRAME_LIMIT {
+                    fits = middle;
+                } else {
+                    upper = middle - 1;
+                }
+            }
+            size = fits;
+        }
+        let end = self.offset + size;
+        let chunk = wire::Chunk {
+            index: self.index,
+            data: self.json[self.offset..end].to_vec(),
+            last: size == remaining,
+        };
+        self.index += 1;
+        self.offset = end;
+        debug_assert!(result_size(id, chunk.index, size, chunk.last) <= FRAME_LIMIT);
+        chunk
+    }
+}
+
+fn result_size(id: u64, index: u64, size: usize, last: bool) -> usize {
+    // Measure the real envelope with a one-byte placeholder; substitute the
+    // payload length and account for both changed length varints.
+    use prost::encoding::encoded_len_varint;
+    let chunk = wire::Chunk {
+        index,
+        data: vec![0],
+        last,
+    };
+    let inner = chunk.encoded_len();
+    let updated = inner - 2 + size + encoded_len_varint(size as u64);
+    frame(id, Body::ResultPart(chunk)).encoded_len() - inner - encoded_len_varint(inner as u64)
+        + updated
+        + encoded_len_varint(updated as u64)
+}
+
+fn prepare_publish(
+    sender: &Accepted,
+    json: Vec<u8>,
+) -> Result<(Arc<wire::ServerFrame>, Value), ErrorCode> {
+    let document = state_codec::decode_json(&json).map_err(command_error)?;
+    let delivery = delivery(sender, json);
+    if delivery.encoded_len() > FRAME_LIMIT {
+        return Err(ErrorCode::FrameTooLarge);
+    }
+    Ok((Arc::new(delivery), document))
+}
+
+fn prepare_change(change: wire::SubscriptionChange) -> Result<PreparedChange, ErrorCode> {
+    use wire::subscription_change::Change as WireChange;
+    let change = match change.change.as_ref() {
+        Some(WireChange::Add(json)) => Change::Add(json),
+        Some(WireChange::Remove(json)) => Change::Remove(json),
+        Some(WireChange::Replace(replace)) => Change::Replace {
+            old: &replace.old,
+            new: &replace.new,
+        },
+        None => return Err(ErrorCode::InvalidCommand),
+    };
+    change.prepare().map_err(change_error)
+}
+
+fn change_error(error: ChangeError) -> ErrorCode {
+    match error {
+        ChangeError::InvalidAddress => ErrorCode::InvalidAddress,
+        ChangeError::Document(error) => command_error(error),
+        ChangeError::InactiveSession => ErrorCode::Internal,
+    }
+}
+
+fn command_error(error: CommandError) -> ErrorCode {
+    match error {
+        CommandError::InvalidJson => ErrorCode::InvalidJson,
+        CommandError::InvalidCommand => ErrorCode::InvalidCommand,
+        CommandError::ResourceExhausted => ErrorCode::ResourceExhausted,
+    }
+}
+
+fn upload_error(error: UploadError) -> ErrorCode {
+    match error {
+        UploadError::InvalidMultipart | UploadError::Inactive => ErrorCode::InvalidMultipart,
+        UploadError::ResourceExhausted => ErrorCode::ResourceExhausted,
+    }
+}
+
+#[test]
+fn result_part_sizing_matches_prost_and_uses_the_full_budget() {
+    for (id, index) in [(1, 0), (128, 127), (u64::MAX, 128)] {
+        for size in [1, 127, 128, 16_383, 16_384, FRAME_LIMIT - 32] {
+            for last in [false, true] {
+                let actual = frame(
+                    id,
+                    Body::ResultPart(wire::Chunk {
+                        index,
+                        data: vec![0; size],
+                        last,
+                    }),
+                )
+                .encoded_len();
+                assert_eq!(result_size(id, index, size, last), actual);
+            }
+        }
+    }
+    let mut result = ResultParts {
+        json: vec![0; FRAME_LIMIT],
+        offset: 0,
+        index: 128,
+    };
+    let first = result.next(128, FRAME_LIMIT);
+    assert!(!first.last);
+    assert_eq!(
+        frame(128, Body::ResultPart(first)).encode_to_vec().len(),
+        FRAME_LIMIT
+    );
+    assert!(result.next(128, FRAME_LIMIT).last);
+}

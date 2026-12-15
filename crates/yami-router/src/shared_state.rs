@@ -18,6 +18,7 @@ pub(super) enum EditError {
     NotAnObject,
 }
 
+#[derive(Clone)]
 pub(super) struct SharedState {
     root: Arc<Value>,
 }
@@ -31,6 +32,12 @@ impl Default for SharedState {
 }
 
 impl SharedState {
+    pub(super) fn set_subscriptions(&mut self, subscriptions: Value) {
+        if self.root["router"]["subscriptions"] != subscriptions {
+            Arc::make_mut(&mut self.root)["router"]["subscriptions"] = subscriptions;
+        }
+    }
+
     pub(super) fn snapshot(&self) -> Snapshot {
         Snapshot(Arc::clone(&self.root))
     }

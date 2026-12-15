@@ -83,6 +83,11 @@ impl UploadStaging {
             .then_some(staging.bytes.as_slice())
     }
 
+    pub(super) fn take_document(&mut self) -> Option<Vec<u8>> {
+        self.document()?;
+        self.staging.take().map(|staging| staging.bytes)
+    }
+
     /// Release incomplete or complete staging. Disconnect can simply drop the upload.
     pub(super) fn cancel(&mut self) {
         self.staging = None;

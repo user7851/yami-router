@@ -18,7 +18,11 @@ use tokio::time::Instant;
 use tokio_stream::Stream;
 use tonic::{Request, Response, Status, Streaming};
 
-// Compiled in tests until RouterLink Next supplies the owner.
+// Next runs on its own RPC test listener until the coordinated cutover.
+#[cfg(all(test, any(unix, windows)))]
+mod listener;
+#[cfg(all(test, any(unix, windows)))]
+mod next_connect;
 #[cfg(test)]
 mod next_routing;
 #[cfg(test)]
@@ -174,6 +178,14 @@ fn outcome(accepted: bool, reason: &str) -> wire::ItemOutcome {
     }
 }
 
+fn valid_credentials(tokens: &BTreeMap<String, String>) -> bool {
+    tokens.len() <= 64
+        && tokens
+            .iter()
+            .all(|(id, token)| valid_name(id) && (32..=128).contains(&token.len()))
+        && tokens.values().collect::<BTreeSet<_>>().len() == tokens.len()
+}
+
 impl Router {
     pub fn new(
         owner: String,
@@ -181,12 +193,8 @@ impl Router {
         access: BTreeMap<String, Access>,
         journal: Journal,
     ) -> io::Result<Self> {
-        if tokens.len() > 64
+        if !valid_credentials(&tokens)
             || !tokens.contains_key(&owner)
-            || tokens
-                .iter()
-                .any(|(id, token)| !valid_name(id) || token.len() < 32 || token.len() > 128)
-            || tokens.values().collect::<BTreeSet<_>>().len() != tokens.len()
             || tokens.keys().ne(access.keys())
             || access.values().any(|access| !access.valid())
         {

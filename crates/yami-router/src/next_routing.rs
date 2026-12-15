@@ -30,6 +30,27 @@ pub(super) enum Change<'a> {
     Replace { old: &'a [u8], new: &'a [u8] },
 }
 
+pub(super) struct PreparedChange(PreparedOperation);
+
+enum PreparedOperation {
+    Add(Selector),
+    Remove(Vec<String>),
+    Replace { old: Vec<String>, new: Selector },
+}
+
+impl Change<'_> {
+    pub(super) fn prepare(self) -> Result<PreparedChange, ChangeError> {
+        Ok(PreparedChange(match self {
+            Self::Add(json) => PreparedOperation::Add(decode_selector(json)?),
+            Self::Remove(json) => PreparedOperation::Remove(decode_selector(json)?.address),
+            Self::Replace { old, new } => PreparedOperation::Replace {
+                old: decode_selector(old)?.address,
+                new: decode_selector(new)?,
+            },
+        }))
+    }
+}
+
 #[derive(Debug, PartialEq, Eq)]
 pub(super) enum ChangeStatus {
     Ok,
@@ -52,18 +73,19 @@ pub(super) struct Publication<'a> {
 
 /// The owner serializes operations and can project the mirror in the same
 /// transition. Recipient handles retain the identity selected by routing.
-#[derive(Default)]
+#[derive(Clone, Default)]
 pub(super) struct Routing {
     active: BTreeMap<Arc<str>, Subscriptions>,
 }
 
-#[derive(Default)]
+#[derive(Clone, Default)]
 struct Subscriptions {
     // Order and equality use the decoded JSON step strings, not the matching
     // representation (which collapses indices too large for usize).
-    selectors: BTreeMap<Vec<String>, Vec<MatchStep>>,
+    selectors: Arc<BTreeMap<Vec<String>, Vec<MatchStep>>>,
 }
 
+#[derive(Clone)]
 enum MatchStep {
     Key(String),
     AnyKey,
@@ -129,14 +151,25 @@ impl Routing {
         if !self.is_active(session) {
             return Err(ChangeError::InactiveSession);
         }
+        self.apply(session, change.prepare()?)
+    }
+
+    pub(super) fn apply(
+        &mut self,
+        session: &Session,
+        change: PreparedChange,
+    ) -> Result<ChangeStatus, ChangeError> {
+        if !self.is_active(session) {
+            return Err(ChangeError::InactiveSession);
+        }
         let selectors = &mut self
             .active
             .get_mut(session.participant())
             .unwrap()
             .selectors;
-        Ok(match change {
-            Change::Add(json) => {
-                let Selector { address, path } = decode_selector(json)?;
+        let selectors = Arc::make_mut(selectors);
+        Ok(match change.0 {
+            PreparedOperation::Add(Selector { address, path }) => {
                 if let Entry::Vacant(entry) = selectors.entry(address) {
                     entry.insert(path);
                     ChangeStatus::Ok
@@ -144,17 +177,17 @@ impl Routing {
                     ChangeStatus::NoChange
                 }
             }
-            Change::Remove(json) => {
-                let Selector { address, .. } = decode_selector(json)?;
+            PreparedOperation::Remove(address) => {
                 if selectors.remove(&address).is_some() {
                     ChangeStatus::Ok
                 } else {
                     ChangeStatus::NotFound
                 }
             }
-            Change::Replace { old, new } => {
-                let old = decode_selector(old)?.address;
-                let Selector { address: new, path } = decode_selector(new)?;
+            PreparedOperation::Replace {
+                old,
+                new: Selector { address: new, path },
+            } => {
                 if !selectors.contains_key(&old) {
                     ChangeStatus::NotFound
                 } else if old == new {
@@ -170,18 +203,23 @@ impl Routing {
 
     pub(super) fn route<'a>(&self, json: &'a [u8]) -> Result<Publication<'a>, CommandError> {
         let document = decode_json(json)?;
-        let recipients = self
-            .active
+        Ok(Publication {
+            json,
+            recipients: self.recipients(&document),
+        })
+    }
+
+    pub(super) fn recipients(&self, document: &Value) -> Vec<Session> {
+        self.active
             .iter()
             .filter(|(_, subscriptions)| {
                 subscriptions
                     .selectors
                     .values()
-                    .any(|path| matches_path(&document, path))
+                    .any(|path| matches_path(document, path))
             })
             .map(|(name, _)| Session(Arc::clone(name)))
-            .collect();
-        Ok(Publication { json, recipients })
+            .collect()
     }
 
     /// The value projected at `router.subscriptions` in the owner's snapshot.
