@@ -2,7 +2,7 @@
 
 import argparse
 import asyncio
-from contextlib import closing
+from contextlib import closing, contextmanager
 import json
 from pathlib import Path
 import sqlite3
@@ -104,10 +104,15 @@ class History:
             return False, {"error": "storage_error"}
 
 
-async def serve(database):
+@contextmanager
+def open_history(database):
     # A bounded lock wait keeps a competing writer from stalling this participant indefinitely.
     with closing(sqlite3.connect(database, timeout=0.25)) as connection:
-        history = History(connection)
+        yield History(connection)
+
+
+async def serve(database):
+    with open_history(database) as history:
         async with Peer.from_env(operations=[LOAD, APPEND]) as peer:
             async for frame in peer.events():
                 if frame.HasField("invoke"):

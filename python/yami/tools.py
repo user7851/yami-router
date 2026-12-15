@@ -72,10 +72,14 @@ async def demo_session(disable_flag=None):
                 task.cancel()
 
 
-async def publish_catalog(peer, session, previous=None):
+async def list_catalog(session):
     listing = await session.list_tools()
-    catalog = {"tools": [tool.model_dump(mode="json", by_alias=True, exclude_none=True)
-                         for tool in listing.tools]}
+    return {"tools": [tool.model_dump(mode="json", by_alias=True, exclude_none=True)
+                      for tool in listing.tools]}
+
+
+async def publish_catalog(peer, session, previous=None):
+    catalog = await list_catalog(session)
     if catalog != previous:
         outcome = await peer.set_variable(CATALOG, catalog)
         if outcome.outcome != "accepted":
