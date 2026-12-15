@@ -12,7 +12,10 @@
 2. [Жизненный цикл Python-клиента](IMPLEMENTATION-PYTHON-LIFECYCLE.md): сверка публичных гарантий и устранение подтверждённых пробелов.
 3. [Проверка базовой ревизии](IMPLEMENTATION-BASELINE-GATE.md): независимый прогон опубликованного состояния и определение уже покрытых гарантий.
 4. [Первый ход CLI на Windows](IMPLEMENTATION-WINDOWS-FIRST-TURN.md): чтение stdin и проверка режима monitor; оба дефекта выявлены базовым прогоном.
+5. [Интерактивная консоль Windows](IMPLEMENTATION-WINDOWS-CONSOLE-CHECK.md): проверить кириллицу и Ctrl+C отдельно от перенаправленного stdin.
 
 ## Интеграционная проверка
 
-На `fc7ec55` в чистом Windows-окружении CPython 3.14.7 проверили локально установленный `.[tools]`: пять standalone-наборов дали 17 прошедших тестов и 2 подтеста. Прошли `smoke_router.py`, `smoke_reconnect.py` и `smoke_first_turn.py` (минимальный и полный профиль) на официальном Windows-бинарнике v0.1.1. Контрольная сумма архива совпала, а Rust-исходники, Cargo и IDL совпадают с тегом. Также прошли `cargo fmt --all -- --check`, `actionlint` и `git diff --check`. Полную пересборку на объединённой ревизии выполняют Linux и Windows CI.
+На `fc7ec55` в чистом Windows-окружении CPython 3.14.7 проверили локально установленный `.[tools]`: пять standalone-наборов дали 17 прошедших тестов и 2 подтеста. Прошли `smoke_router.py`, `smoke_reconnect.py` и `smoke_first_turn.py` (минимальный и полный профиль) на официальном Windows-бинарнике v0.1.1. Контрольная сумма архива совпала, а Rust-исходники, Cargo и IDL совпадают с тегом. Также прошли `cargo fmt --all -- --check`, `actionlint` и `git diff --check`.
+
+Опубликованный коммит `0d149b0` прошёл пересборку, тесты и smoke в [Linux CI](https://github.com/user7851/yami-router/actions/runs/49524160007) и [Windows CI](https://github.com/user7851/yami-router/actions/runs/49524160019) с первой попытки.
