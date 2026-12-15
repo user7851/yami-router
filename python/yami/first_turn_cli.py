@@ -84,11 +84,44 @@ async def _windows_stdin_chunks():
         requests.put(None)
 
 
+def show_row(row, *, ensure_ascii=False):
+    print(json.dumps(row, ensure_ascii=ensure_ascii), flush=True)
+
+
 def show_error(reason, turn_id=None):
-    print(json.dumps({"turn_id": turn_id, "error": reason}), flush=True)
+    show_row({"turn_id": turn_id, "error": reason}, ensure_ascii=True)
 
 
-class FirstTurn:
+def accept_response(kind, value, turn_id, completed):
+    if value.get("turn_id") != turn_id or completed.done():
+        return False
+    if kind == DELTA:
+        return isinstance(value.get("text"), str)
+    if kind == DONE or (kind == ERROR and isinstance(value.get("reason"), str)):
+        completed.set_result(None)
+        return True
+    return False
+
+
+class TurnInput:
+    async def run(self, peer, lines):
+        async for text in lines:
+            if not text.strip():
+                continue
+            tool = None
+            if text == "/uppercase" or text.startswith("/uppercase "):
+                tool = DEMO_TOOL
+                text = text.partition(" ")[2]
+                if not text.strip():
+                    show_error("invalid_text")
+                    continue
+            if len(text) > MAX_TEXT:
+                show_error("input_too_long")
+                continue
+            await self.turn(peer, text, tool=tool)
+
+
+class FirstTurn(TurnInput):
     def __init__(self, model):
         self.model = model
         self.ready = asyncio.Event()
@@ -116,31 +149,7 @@ class FirstTurn:
             return True
         if event.generation != self.generation or self.pending is None:
             return False
-        turn_id, completed = self.pending
-        if value.get("turn_id") != turn_id or completed.done():
-            return False
-        if kind == DELTA:
-            return isinstance(value.get("text"), str)
-        if kind == DONE or (kind == ERROR and isinstance(value.get("reason"), str)):
-            completed.set_result(None)
-            return True
-        return False
-
-    async def run(self, peer, lines):
-        async for text in lines:
-            if not text.strip():
-                continue
-            tool = None
-            if text == "/uppercase" or text.startswith("/uppercase "):
-                tool = DEMO_TOOL
-                text = text.partition(" ")[2]
-                if not text.strip():
-                    show_error("invalid_text")
-                    continue
-            if len(text) > MAX_TEXT:
-                show_error("input_too_long")
-                continue
-            await self.turn(peer, text, tool=tool)
+        return accept_response(kind, value, *self.pending)
 
     async def turn(self, peer, text, *, tool=None):
         turn_id = uuid4().hex
