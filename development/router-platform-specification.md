@@ -1,4 +1,6 @@
-# Yami Router specification
+# Yami Router platform specification (RouterLink v1)
+
+This document describes the released launcher and wire behavior. The [next RouterLink contract](protocol/routerlink-next.md) covers the planned replacement protocol; changes to the launcher are a separate decision.
 
 ## Launcher contract
 

@@ -1,4 +1,6 @@
-# Yami Router module integration guide
+# RouterLink v1 module integration guide
+
+This guide applies to the released protocol. For the planned replacement, see the [next RouterLink contract](development/protocol/routerlink-next.md).
 
 Use this guide to write a module, user interface, adapter (such as Yami MCP Client), or model core without reading the router implementation. All are ordinary RouterLink v1 participants. Agree on event types, operation names, JSON shapes, and domain errors with the other participants. The router has no built-in application roles; it does not interpret payloads or orchestrate workflows. Carry your own correlation ID in JSON when several events belong to the same application request.
 

@@ -1,8 +1,17 @@
 # Yami Router
 
-Yami Router connects local processes on Linux and Windows. It starts configured modules and routes events, request/reply calls, and shared state over gRPC. Each router instance belongs to the application that starts it.
+Yami Router connects local processes on Linux and Windows. Each router instance belongs to the application that starts it.
 
-User interfaces, adapters such as Yami MCP Client, and model cores all use the same protocol. The router does not know their roles, interpret their payloads, or decide how they work together.
+## Next RouterLink
+
+The next RouterLink routes publications by nested JSON addresses and provides one shared JSON tree in memory. Modules read and change state directly; subscriptions apply only to publications. Addresses can use `*` to match every key at one level for reads, deletes, and publication subscriptions. Writes name the exact destination. Frames have an 8 MiB ceiling, and larger state values can be read and written across multiple frames. The new protocol will not support v1 clients.
+
+- [Next RouterLink contract](development/protocol/routerlink-next.md): agreed behavior and open protocol details.
+- [Implementation and migration plan](development/IMPLEMENTATION-ROUTERLINK-NEXT.md): repository changes, verification, and client migration.
+
+## Released RouterLink v1
+
+The instructions below describe the released implementation. It starts configured modules and routes events, request/reply calls, and variable contributions over gRPC.
 
 ## Install and run
 
