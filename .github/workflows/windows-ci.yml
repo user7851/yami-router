@@ -3,6 +3,8 @@ name: Windows standalone profile
 on:
   push:
     branches: [main]
+  pull_request:
+    branches: [main]
   workflow_dispatch:
 
 permissions:
@@ -24,37 +26,51 @@ jobs:
       - uses: actions/setup-python@ece7cb06caefa5fff74198d8649806c4678c61a1 # v6.3.0
         with:
           python-version: '3.14'
-      - name: Install Python profile and test runner
-        run: |
-          $PSNativeCommandUseErrorActionPreference = $true
-          python -m pip install '.[tools]' pytest
-          # Fail if the required MCP dependency would cause the tests to skip.
-          python -c 'import mcp.shared.memory'
       - name: Create isolated Cargo target directory
         run: |
           $target = Join-Path $env:RUNNER_TEMP "yami-cargo-target.$([guid]::NewGuid())"
           "CARGO_TARGET_DIR=$target" >> $env:GITHUB_ENV
           New-Item -ItemType Directory -Path $target | Out-Null
+      - name: Build and install Python wheel and test runner
+        run: |
+          $PSNativeCommandUseErrorActionPreference = $true
+          $wheelDir = Join-Path $env:CARGO_TARGET_DIR 'wheels'
+          python -m pip wheel --no-deps --wheel-dir $wheelDir .
+          $wheel = (Get-Item (Join-Path $wheelDir 'yami-*.whl')).FullName
+          python -m pip install "${wheel}[tools]" pytest
+          python -c 'import mcp.shared.memory'
       - name: Build and test standalone router
         run: |
           $PSNativeCommandUseErrorActionPreference = $true
           rustup toolchain install --no-self-update
           cargo build --locked -p yami-router
-          cargo test --locked -p yami-router
-      - name: Smoke-test router startup, shutdown, and owner exit
-        run: python python/smoke_router.py (Join-Path $env:CARGO_TARGET_DIR 'debug/yami-router.exe')
-      - name: Smoke-test router reconnect
-        run: python python/smoke_reconnect.py (Join-Path $env:CARGO_TARGET_DIR 'debug/yami-router.exe')
-      - name: Test the standalone Python profile
+          cargo test --locked -p yami-router -p router-protocol
+      - name: Test the standalone Next Python profile
         run: >-
           python -m pytest -q
+          python/tests/test_router_link_next_wire.py
+          python/tests/test_client_next.py
+          python/tests/test_launcher_next.py
+          python/tests/test_first_turn_cli_next.py
+          python/tests/test_first_turn_model_next.py
+          python/tests/test_workers_next.py
           python/tests/test_first_turn.py
           python/tests/test_first_turn_integration.py
           python/tests/test_tools.py
           python/tests/test_context.py
           python/tests/test_router_client.py
-      - name: Smoke-test minimal and full first-turn profiles
-        run: python python/smoke_first_turn.py (Join-Path $env:CARGO_TARGET_DIR 'debug/yami-router.exe')
+      - name: Smoke-test the built router with the installed wheel
+        run: |
+          $PSNativeCommandUseErrorActionPreference = $true
+          $smokeDir = Join-Path $env:CARGO_TARGET_DIR 'smoke'
+          New-Item -ItemType Directory -Path $smokeDir | Out-Null
+          Copy-Item python/smoke_*.py -Destination $smokeDir
+          Copy-Item python/examples -Destination $smokeDir -Recurse
+          $binary = Join-Path $env:CARGO_TARGET_DIR 'debug/yami-router.exe'
+          Set-Location $smokeDir
+          python smoke_router_next.py $binary
+          python smoke_reconnect_next.py $binary
+          python smoke_first_turn_next.py $binary
       - name: Remove isolated Cargo target directory
         if: ${{ always() }}
         run: |

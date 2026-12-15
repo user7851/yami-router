@@ -22,16 +22,27 @@ jobs:
         run: |
           rustup toolchain install --no-self-update
           cargo build --release --locked -p yami-router
-          cargo test --locked -p yami-router
-          python -m pip install .
-          python python/smoke_router.py ./target/release/yami-router
-          python python/smoke_reconnect.py ./target/release/yami-router
+          cargo test --locked -p yami-router -p router-protocol
+          wheel_dir="$RUNNER_TEMP/yami-wheel"
+          python -m pip wheel --no-deps --wheel-dir "$wheel_dir" .
+          wheels=("$wheel_dir"/yami-*.whl)
+          python -m pip install "${wheels[0]}[tools]"
+          python -c 'import mcp.shared.memory'
+          smoke_dir="$RUNNER_TEMP/yami-smoke"
+          mkdir "$smoke_dir"
+          cp python/smoke_*.py "$smoke_dir/"
+          cp -R python/examples "$smoke_dir/"
+          binary="$PWD/target/release/yami-router"
+          cd "$smoke_dir"
+          python smoke_router_next.py "$binary"
+          python smoke_reconnect_next.py "$binary"
+          python smoke_first_turn_next.py "$binary"
       - name: Package the binary, checksum, and client contract
         run: |
           mkdir -p dist/package
           install -m 755 target/release/yami-router dist/package/yami-router
           install -m 644 THIRD-PARTY-NOTICES.txt dist/package/
-          cp development/protocol/router_link.proto MODULE-GUIDE.md dist/
+          cp development/protocol/router_link_next.proto development/protocol/routerlink-next-reference.md MODULE-GUIDE.md dist/
           tar -C dist/package -czf dist/yami-router-linux-x86_64.tar.gz yami-router THIRD-PARTY-NOTICES.txt
           cd dist
           sha256sum yami-router-linux-x86_64.tar.gz > yami-router-linux-x86_64.tar.gz.sha256
@@ -40,7 +51,8 @@ jobs:
           name: linux-release
           path: |
             dist/yami-router-linux-x86_64.tar.gz*
-            dist/router_link.proto
+            dist/router_link_next.proto
+            dist/routerlink-next-reference.md
             dist/MODULE-GUIDE.md
           if-no-files-found: error
 
@@ -61,11 +73,21 @@ jobs:
           $PSNativeCommandUseErrorActionPreference = $true
           rustup toolchain install --no-self-update
           cargo build --release --locked -p yami-router --target x86_64-pc-windows-msvc
-          cargo test --locked -p yami-router --target x86_64-pc-windows-msvc
-          python -m pip install .
-          $binary = './target/x86_64-pc-windows-msvc/release/yami-router.exe'
-          python python/smoke_router.py $binary
-          python python/smoke_reconnect.py $binary
+          cargo test --locked -p yami-router -p router-protocol --target x86_64-pc-windows-msvc
+          $wheelDir = Join-Path $env:RUNNER_TEMP 'yami-wheel'
+          python -m pip wheel --no-deps --wheel-dir $wheelDir .
+          $wheel = (Get-Item (Join-Path $wheelDir 'yami-*.whl')).FullName
+          python -m pip install "${wheel}[tools]"
+          python -c 'import mcp.shared.memory'
+          $smokeDir = Join-Path $env:RUNNER_TEMP 'yami-smoke'
+          New-Item -ItemType Directory -Path $smokeDir | Out-Null
+          Copy-Item python/smoke_*.py -Destination $smokeDir
+          Copy-Item python/examples -Destination $smokeDir -Recurse
+          $binary = (Resolve-Path './target/x86_64-pc-windows-msvc/release/yami-router.exe').Path
+          Set-Location $smokeDir
+          python smoke_router_next.py $binary
+          python smoke_reconnect_next.py $binary
+          python smoke_first_turn_next.py $binary
       - name: Package the binary and checksum
         run: |
           New-Item -ItemType Directory dist
@@ -96,6 +118,21 @@ jobs:
           pattern: '*-release'
           path: dist
           merge-multiple: true
+      - name: Verify the Next release contract and publisher manifest
+        run: |
+          grep -Fq 'router_link_next.proto' dist/MODULE-GUIDE.md
+          python3 - <<'PY'
+          import sys
+          from pathlib import Path
+
+          sys.path.insert(0, '.github')
+          from publish_release import ASSETS, local_digests
+
+          dist = Path('dist')
+          if set(ASSETS) != {path.name for path in dist.iterdir()}:
+              sys.exit('Staged Next artifacts do not match the publisher manifest')
+          local_digests(dist)
+          PY
       - name: Publish to GitHub Releases
         env:
           GH_TOKEN: ${{ github.token }}
