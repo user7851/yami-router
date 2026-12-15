@@ -16,6 +16,8 @@ import sys
 import threading
 from time import perf_counter_ns
 
+import grpc
+
 from yami import client_next, router_link_next_pb2 as wire
 
 from generate_next_bench_corpus import GENERATOR_VERSION, PROFILES, SEED, json_bytes
@@ -217,8 +219,54 @@ class Slot:
     duplicate: bool = False
 
 
+class PublicationDiagnostic:
+    """Bounded, in-memory observations written after the workload stops."""
+
+    def __init__(self, limit=24000):
+        self.limit = limit
+        self.rows = []
+        self.omitted = 0
+        self.closures = {}
+
+    def record(self, event, at_ns, **fields):
+        if len(self.rows) == self.limit:
+            self.omitted += 1
+            return
+        self.rows.append({"event": event, "at_ns": at_ns, **fields})
+
+    def peer_closed(self, role, error):
+        if role in self.closures:
+            return
+        row = {"event": "peer_closed_observed", "role": role, "at_ns": perf_counter_ns()}
+        cause = error.__cause__
+        if isinstance(cause, grpc.aio.AioRpcError):
+            row.update(cause="grpc", code=cause.code().name)
+            if cause.details() == "outbound queue full":
+                row["reason"] = "outbound_queue_full"
+        elif isinstance(cause, client_next.ProtocolError):
+            row["cause"] = "protocol_error"
+        elif isinstance(cause, client_next.ConnectionClosed):
+            message = cause.args[0] if len(cause.args) == 1 and isinstance(cause.args[0], str) else None
+            row["cause"] = {
+                "router ended Connect": "rpc_eof",
+                "Next delivery queue is full": "delivery_queue_full",
+                "Next peer_changed queue is full": "presence_queue_full",
+            }.get(message, "connection_closed")
+        elif isinstance(cause, asyncio.CancelledError):
+            row["cause"] = "cancelled"
+        else:
+            row["cause"] = "unavailable" if cause is None else "other"
+        self.closures[role] = row
+
+    def write(self, output, identity):
+        header = {"event": "diagnostic", "scored": False, "omitted": self.omitted}
+        write_rows(output, identity, (header,))
+        write_rows(output, identity, self.rows)
+        write_rows(output, identity, self.closures.values())
+
+
 class PublicationTraffic:
-    def __init__(self, publisher, subscriber, name, limit):
+    def __init__(self, publisher, subscriber, name, limit, diagnostic=None):
         self.publisher = publisher
         self.subscriber = subscriber
         self.source = (name, publisher.generation)
@@ -226,6 +274,7 @@ class PublicationTraffic:
         self.pending = {}
         self.finished = {}
         self.unmatched = 0
+        self.diagnostic = diagnostic
 
     async def receive(self):
         try:
@@ -240,6 +289,9 @@ class PublicationTraffic:
                     continue
                 end = perf_counter_ns()
                 slot = self.pending.get(seq)
+                if self.diagnostic is not None:
+                    self.diagnostic.record("delivery_observed", end, seq=seq,
+                                           pending=slot is not None, finished=seq in self.finished)
                 if seq in self.finished:
                     row = self.finished[seq]
                     if row["status"] == "ok":
@@ -277,12 +329,19 @@ class PublicationTraffic:
             status = "ok" if ack.queued == 1 and not ack.skipped else "lost"
             if end >= slot.start + TIMEOUT_NS:
                 status = "timeout"
+            if self.diagnostic is not None:
+                self.diagnostic.record("ack_observed", end, seq=seq, request_id=ticket.request_id,
+                                       queued=ack.queued, skipped=ack.skipped, status=status)
         except (TimeoutError, client_next.ConnectionClosed, client_next.RequestRejected,
                 client_next.OutcomeUnknown) as error:
             end, status = perf_counter_ns(), failure_status(error)
             if status == "timeout":
                 await wait_until(slot.start + TIMEOUT_NS)
                 end = perf_counter_ns()
+            if self.diagnostic is not None:
+                code = error.code if isinstance(error, client_next.RequestRejected) else None
+                self.diagnostic.record("ack_wait_failed", end, seq=seq, request_id=ticket.request_id,
+                                       status=status, request_error_code=code)
         return self.row("publish_ack", seq, slot, end, status)
 
     async def delivery(self, seq, slot):
@@ -298,6 +357,8 @@ class PublicationTraffic:
             end, status = perf_counter_ns(), "timeout"
         row = self.row("publish_delivery", seq, slot, end, status)
         self.finished[seq] = row
+        if self.diagnostic is not None:
+            self.diagnostic.record("delivery_wait_finished", end, seq=seq, status=status)
         return row
 
     async def track(self, ticket, seq, slot, rows):
@@ -314,24 +375,36 @@ class PublicationTraffic:
                 seq = seq_base + index
                 payload = publication(seq)
                 now = perf_counter_ns()
+                if self.diagnostic is not None:
+                    self.diagnostic.record("slot", now, seq=seq, planned_ns=planned,
+                                           pending=len(self.pending))
                 if len(self.pending) >= self.limit or now >= planned + TIMEOUT_NS:
                     status = "not_sent"
+                    reason = "slot_limit" if len(self.pending) >= self.limit else "slot_deadline"
                 elif self.publisher.closed.is_set() or self.subscriber.closed.is_set():
                     status = "disconnect"
+                    reason = "peer_already_closed"
                 else:
                     slot = Slot(planned, now, asyncio.get_running_loop().create_future(), payload)
                     try:
                         ticket = self.publisher.publish(payload)
                     except client_next.ConnectionClosed:
                         status = "disconnect"
+                        reason = "submit_closed"
                     except RuntimeError as error:
                         if str(error) != "too many pending Next commands":
                             raise
                         status = "not_sent"
+                        reason = "peer_pending_limit"
                     else:
+                        if self.diagnostic is not None:
+                            self.diagnostic.record("submitted", perf_counter_ns(), seq=seq,
+                                                   request_id=ticket.request_id, submit_started_ns=now)
                         self.pending[seq] = slot
                         tasks.create_task(self.track(ticket, seq, slot, rows))
                         continue
+                if self.diagnostic is not None:
+                    self.diagnostic.record("not_submitted", now, seq=seq, reason=reason)
                 rows.extend(operation_row(op, planned, now, status, seq=seq)
                             for op in ("publish_ack", "publish_delivery"))
 
@@ -412,12 +485,13 @@ async def prepare(peer, corpus, seed, rows):
             raise BenchmarkError("fixture preparation readback differs from version A")
 
 
-async def drain_presence(peer):
+async def drain_presence(peer, *, diagnostic=None, role=None):
     try:
         async for _ in peer.peer_changes():
             pass
-    except client_next.ConnectionClosed:
-        pass  # The workload accounts for operations affected by a disconnect.
+    except client_next.ConnectionClosed as error:
+        if diagnostic is not None:
+            diagnostic.peer_closed(role, error)
 
 
 async def activate_peers(peers, names):
@@ -472,21 +546,26 @@ async def serial(args, reader, writer, fixture, rows, cycles, *, offset=0):
             break
 
 
-async def benchmark(args, corpus, run, *, preparation=None, warmup=None):
+async def benchmark(args, corpus, run, *, preparation=None, warmup=None, diagnostic=None):
     rows = []
     preparation = [] if preparation is None else preparation
     warmup = [] if warmup is None else warmup
     fixture = corpus[args.profile]
     async with AsyncExitStack() as stack:
         peers, names = await open_peers(stack, args, role_map(args.load, args.shared))
-        tasks = [asyncio.create_task(drain_presence(peer)) for peer in set(peers.values())]
+        if diagnostic is None:
+            tasks = [asyncio.create_task(drain_presence(peer)) for peer in set(peers.values())]
+        else:  # Diagnostic CLI accepts only separate Connects.
+            tasks = [asyncio.create_task(drain_presence(peer, diagnostic=diagnostic, role=role))
+                     for role, peer in peers.items()]
         try:
             if args.load in LOADED:
                 async with asyncio.timeout(TIMEOUT_NS / SECOND):
                     ack = await peers["subscriber"].subscribe(SUBSCRIPTION).result()
                     if ack.status not in (wire.CHANGE_STATUS_OK, wire.CHANGE_STATUS_NO_CHANGE):
                         raise BenchmarkError("subscription was not acknowledged")
-                publications = PublicationTraffic(peers["publisher"], peers["subscriber"], names["publisher"], 1024)
+                publications = PublicationTraffic(peers["publisher"], peers["subscriber"], names["publisher"],
+                                                  1024, diagnostic)
                 tasks.append(asyncio.create_task(publications.receive()))
             await activate_peers(peers, names)
             await prepare(peers.get("writer", peers.get("reader")), corpus, args.seed, preparation)
@@ -534,7 +613,10 @@ def parse_args():
     parser.add_argument("--router-binary", type=Path, required=True, help="exact binary started by the host, for SHA-256")
     parser.add_argument("--package-artifact", type=Path, required=True, help="installed wheel artifact, for SHA-256")
     parser.add_argument("--corpus", type=Path, required=True)
-    parser.add_argument("--output", type=Path, required=True, help="new JSONL file; never overwrites")
+    output = parser.add_mutually_exclusive_group(required=True)
+    output.add_argument("--output", type=Path, help="new metrics JSONL file; never overwrites")
+    output.add_argument("--diagnostic-output", type=Path,
+                        help="new unscored event JSONL for separate RWP/L at 1, 4 or 8 MiB")
     parser.add_argument("--setup-output", type=Path,
                         help="new JSONL file for preparation and warmup evidence, including failed runs")
     parser.add_argument("--load", choices=(*LOADED, "R0", "scalar"), required=True)
@@ -573,7 +655,12 @@ def parse_args():
         args.warmup = 1000 if args.load in LOADED else 20 if args.load == "R0" else 0
     if args.count < 1 or args.warmup < 0:
         parser.error("count must be positive and warmup nonnegative")
-    if args.output.exists():
+    if args.diagnostic_output is not None and (
+        args.setup_output is not None or (args.load, args.profile, args.shared) != ("RWP", "L", False)
+        or args.part_bytes not in (1048576, 4194304, 8388608)
+    ):
+        parser.error("--diagnostic-output is for separate RWP/L at 1, 4 or 8 MiB without --setup-output")
+    if (args.diagnostic_output or args.output).exists():
         parser.error("output already exists")
     if args.setup_output is not None and (args.setup_output.exists()
                                           or args.setup_output.resolve() == args.output.resolve()):
@@ -587,6 +674,14 @@ def write_rows(output, identity, rows):
 
 
 def run_benchmark(args, corpus, run, identity):
+    if args.diagnostic_output is not None:
+        diagnostic = PublicationDiagnostic()
+        trace_identity = {key: value for key, value in identity.items() if key != "variant"}
+        with args.diagnostic_output.open("x", encoding="utf-8", newline="\n") as output:
+            try:
+                return asyncio.run(benchmark(args, corpus, run, diagnostic=diagnostic))
+            finally:
+                diagnostic.write(output, trace_identity)
     if args.setup_output is None:
         return asyncio.run(benchmark(args, corpus, run))
 
@@ -617,8 +712,9 @@ def main():
                "order_seed": args.order_seed, "shared": args.shared, "warmup": args.warmup, "count": args.count,
                "preparation": "seed" if args.seed else "verify_prepared"}
         rows = run_benchmark(args, corpus, run, identity)
-        with args.output.open("x", encoding="utf-8", newline="\n") as output:
-            write_rows(output, identity, rows)
+        if args.output is not None:
+            with args.output.open("x", encoding="utf-8", newline="\n") as output:
+                write_rows(output, identity, rows)
     except BenchmarkError as error:
         print(f"benchmark failed: {error}", file=sys.stderr)
         return 1

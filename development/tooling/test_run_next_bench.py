@@ -1,6 +1,8 @@
 import asyncio
+from io import StringIO
 import json
 import os
+import sys
 from types import SimpleNamespace
 
 import grpc
@@ -10,6 +12,111 @@ import run_next_bench as bench
 from next_bench_memory import resident_memory
 from summarize_next_bench_metrics import summarize
 from yami import client_next, router_link_next_pb2 as wire
+
+
+def test_publication_diagnostic_observes_late_delivery_without_a_connection():
+    async def scenario():
+        messages = asyncio.Queue()
+
+        class Subscriber:
+            closed = asyncio.Event()
+
+            async def deliveries(self):
+                while True:
+                    yield await messages.get()
+
+        class Publisher:
+            generation = 1
+            closed = asyncio.Event()
+
+            def publish(self, payload):
+                async def result():
+                    return SimpleNamespace(queued=1, skipped=0)
+
+                messages.put_nowait(SimpleNamespace(sender="test", sender_generation=1,
+                                                    json=bench.json_bytes(payload)))
+                return SimpleNamespace(request_id=8, result=result)
+
+        diagnostic = bench.PublicationDiagnostic()
+        traffic = bench.PublicationTraffic(Publisher(), Subscriber(), "test", 8, diagnostic)
+        reader = asyncio.create_task(traffic.receive())
+        try:
+            rows = []
+            await traffic.run(bench.perf_counter_ns(), 1, 4, rows)
+            assert [r["status"] for r in rows] == ["ok", "ok"]
+            traffic.finished[4]["status"] = "timeout"
+            messages.put_nowait(SimpleNamespace(json=bench.json_bytes(bench.publication(4))))
+            await asyncio.sleep(0)
+            assert traffic.unmatched == 1
+        finally:
+            reader.cancel()
+            await asyncio.gather(reader, return_exceptions=True)
+
+        by_event = {row["event"]: row for row in diagnostic.rows}
+        assert by_event["slot"]["seq"] == 4
+        assert by_event["submitted"]["request_id"] == by_event["ack_observed"]["request_id"] == 8
+        assert by_event["ack_observed"]["queued"] == 1
+        assert by_event["delivery_observed"]["finished"] is True
+        assert by_event["delivery_observed"]["pending"] is False
+        assert '"sample"' not in json.dumps(diagnostic.rows)
+
+    asyncio.run(scenario())
+
+
+def test_publication_diagnostic_keeps_first_public_stream_cause_when_buffer_is_full():
+    async def scenario():
+        class ClosedPeer:
+            async def peer_changes(self):
+                if False:
+                    yield
+                raise client_next.ConnectionClosed("not logged") from grpc.aio.AioRpcError(
+                    grpc.StatusCode.RESOURCE_EXHAUSTED, (), (), "outbound queue full", "private debug text",
+                )
+
+        diagnostic = bench.PublicationDiagnostic(limit=1)
+        diagnostic.record("slot", 1, seq=0)
+        diagnostic.record("submitted", 2, seq=0)
+        await bench.drain_presence(ClosedPeer(), diagnostic=diagnostic, role="subscriber")
+        diagnostic.peer_closed("subscriber", client_next.ConnectionClosed("later error"))
+        output = StringIO()
+        diagnostic.write(output, {})
+        text = output.getvalue()
+        header, slot, closure = map(json.loads, text.splitlines())
+        assert header == {"event": "diagnostic", "scored": False, "omitted": 1}
+        assert slot["event"] == "slot"
+        assert (closure["cause"], closure["code"], closure["reason"]) == (
+            "grpc", "RESOURCE_EXHAUSTED", "outbound_queue_full",
+        )
+        assert "private debug text" not in text and "outbound queue full" not in text
+
+    asyncio.run(scenario())
+
+
+def test_diagnostic_cli_replaces_scored_output_and_retains_events_on_failure(tmp_path, monkeypatch):
+    output = tmp_path / "diagnostic.jsonl"
+    argv = ["run_next_bench.py", "--endpoint", "127.0.0.1:1234" if sys.platform == "win32" else "unix:/unused",
+            "--router-pid", str(os.getpid() + 1), "--router-binary", "unused", "--package-artifact", "unused",
+            "--corpus", "unused", "--seed", "--load", "RWP", "--profile", "L", "--part-bytes", "8388608",
+            "--variant", "diagnostic", "--repeat", "1", "--order-seed", "42", "--diagnostic-output", str(output)]
+    monkeypatch.setattr(sys, "argv", argv)
+    args = bench.parse_args()
+    assert args.output is None and args.setup_output is None
+
+    async def failed_benchmark(args, corpus, run, *, diagnostic):
+        diagnostic.record("slot", 1, seq=0)
+        raise bench.BenchmarkError("synthetic failure")
+
+    monkeypatch.setattr(bench, "benchmark", failed_benchmark)
+    with pytest.raises(bench.BenchmarkError, match="synthetic failure"):
+        bench.run_benchmark(args, {}, {}, {"variant": "free text must not be logged"})
+    header, slot = map(json.loads, output.read_text(encoding="utf-8").splitlines())
+    assert header["scored"] is False and slot["seq"] == 0
+    assert "variant" not in header and "variant" not in slot
+    with pytest.raises(SystemExit):
+        bench.parse_args()  # Existing trace is never overwritten.
+    monkeypatch.setattr(sys, "argv", argv + ["--output", str(tmp_path / "metrics.jsonl")])
+    with pytest.raises(SystemExit):
+        bench.parse_args()
 
 
 def test_state_observer_measures_frames_and_successful_json_decode():
