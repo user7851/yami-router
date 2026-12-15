@@ -75,8 +75,8 @@ def main():
     if options.rss_phase_output.exists():
         parser.error("phase output must not exist")
     path = options.archived_driver.resolve()
-    if sha256(path.read_bytes()).hexdigest() != ARCHIVED_DRIVER_SHA256:
-        parser.error("expected the unmodified f00e4d0 driver (LF line endings)")
+    if sha256(path.read_bytes().replace(b"\r\n", b"\n")).hexdigest() != ARCHIVED_DRIVER_SHA256:
+        parser.error("expected the unmodified f00e4d0 driver")
     driver = load_driver(path)
     sys.argv = [str(path), *passthrough]
     attach_phase_samples(driver, options.rss_phase_output)
