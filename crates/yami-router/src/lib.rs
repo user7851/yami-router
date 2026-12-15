@@ -21,6 +21,8 @@ use tonic::{Request, Response, Status, Streaming};
 // Next runs on its own RPC test listener until the coordinated cutover.
 #[cfg(all(test, any(unix, windows)))]
 mod listener;
+#[cfg(test)]
+mod next_access;
 #[cfg(all(test, any(unix, windows)))]
 mod next_connect;
 #[cfg(test)]
