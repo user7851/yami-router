@@ -53,8 +53,8 @@ Standalone probe `& $py -B development/tooling/check_next_result_parts.py $route
 
 ## Final Windows results
 
-- Original: 216/216 attempts (driver_failed: 8; ok: 208). Original ordinals 13вЂ“21 remain excluded and unchanged.
-- Replacement: 9/9 attempts (ok: 9) in `/`, with the same source, plan parameters and corpus. Replacement router SHA-256: `920d22e7a35ea05f6cb567b682fe121d46c2266966f3d5d4c2b66e30ed08a511`; wheel SHA-256: `586fa57107e4b49b49a67d10896f3fac3499f0b91e06d482076283192362f9cd`. Both run-specific scratch cleanup markers confirmed.
+- Original: 216/216 attempts (driver_failed: 8; ok: 208). Original ordinals 13–21 remain excluded and unchanged.
+- Replacement: 9/9 attempts (ok: 9) in `replacement-13-21-20261215-171454/` under the Windows evidence directory, with the same source, plan parameters and corpus. The replacement `manifest.json` records `grpcio 1.81.1` and `protobuf 6.33.5`, matching the original benchmark. Replacement router SHA-256: `920d22e7a35ea05f6cb567b682fe121d46c2266966f3d5d4c2b66e30ed08a511`; wheel SHA-256: `586fa57107e4b49b49a67d10896f3fac3499f0b91e06d482076283192362f9cd`. Both run-specific scratch cleanup markers confirmed.
 - Combined evidence (one eligible attempt per original ordinal): driver_failed: 8; ok: 208. Valid load failures remain part of the result. No infrastructure or JSONL validation failures were reported.
 - Among eligible successful repeats, budget misses: delivery relative to same-size/repeat P0: 136; L/RWP router working-set growth: 0; S/R0 p99 objective: 0. Pooled read populations below 100: 2. Check the machine-readable assessment for unavailable comparisons, including unsuccessful baselines.
 - After session restoration, the original host and replacement queue were still running; no duplicate jobs were started. Windows benchmark execution and cleanup are complete; joined Windows gate and standalone F can use the host again in coordinated order. This does not close F or select a default.
