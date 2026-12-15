@@ -10,8 +10,7 @@ from . import router_link_next_pb2 as wire
 from .client_next import OutcomeUnknown, ProtocolError, RequestRejected
 from .first_turn import READY, REQUEST, RESPONSES
 from .first_turn_cli import TurnInput, accept_response, show_error, show_row, stdin_lines
-from .tools import CATALOG
-from .tools_next import read_catalog
+from .tools import read_catalog
 
 
 _TURN_SECONDS = 10
@@ -55,7 +54,8 @@ class _FirstTurn(TurnInput):
     def _set_catalog(self, catalog):
         if self.catalog != catalog:
             self.catalog = catalog
-            show_row({"variable": CATALOG, "owner": self.tools_owner, "value": None if catalog is None else catalog[1]})
+            show_row({"variable": "chat.tools", "owner": self.tools_owner,
+                      "value": None if catalog is None else catalog[1]})
 
     async def poll_catalog(self, peer):
         while True:

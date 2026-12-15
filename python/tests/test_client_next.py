@@ -6,6 +6,7 @@ import unittest
 from unittest.mock import patch
 
 import grpc
+from grpc._cython.cygrpc import ExecuteBatchError
 
 from yami import client_next as client
 from yami import router_link_next_pb2 as wire
@@ -112,7 +113,12 @@ class NextPeerTests(unittest.IsolatedAsyncioTestCase):
                 sender="x", sender_generation=128, json=b'"' + b'x' * (CAP + 1 - 18) + b'"',
             )).SerializeToString()
             self.assertEqual(len(oversized), CAP + 1)
-            await context.write(oversized)
+            try:
+                await context.write(oversized)
+            except ExecuteBatchError:
+                # The client may reject the message and cancel before the
+                # server's write completes. Assert RESOURCE_EXHAUSTED below.
+                pass
 
         async with self.router(scenario) as peer, peer:
             deliveries = peer.deliveries()

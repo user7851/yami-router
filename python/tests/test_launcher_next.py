@@ -7,7 +7,7 @@ from unittest.mock import AsyncMock, Mock
 
 import pytest
 
-from yami import cli, cli_next, router_link_next_pb2 as wire
+from yami import _launcher, cli, cli_next, router_link_next_pb2 as wire
 from yami.client_next import ProtocolError, RequestRejected
 
 from test_first_turn_cli_next import activated, read_lines, setup
@@ -26,7 +26,11 @@ def profile(name):
 def test_profiles(name, model, tools):
     modules, seed, subscriptions, actual_model, actual_tools = cli_next._profile(profile(name))
     assert (actual_model, actual_tools) == (model, tools)
-    assert all(module["command"][2].endswith("_next") for module in modules.values())
+    assert {module["command"][2] for module in modules.values()} == {
+        "minimal": {"yami.first_turn_model"},
+        "full": {"yami.first_turn_model", "yami.tools", "yami.context"},
+        "monitor": {"yami.first_turn_model"},
+    }[name]
     assert bool(seed) == bool(subscriptions) == (name == "monitor")
 
 
@@ -54,14 +58,14 @@ def test_ambiguous_catalog_and_duplicate_config_keys():
 
 @pytest.mark.parametrize("platform", ["win32", "linux"])
 def test_shared_bootstrap_keeps_platform_lifetime_and_yields_after_ack(platform, monkeypatch, tmp_path):
-    monkeypatch.setattr(cli.sys, "platform", platform)
-    monkeypatch.setattr(cli.subprocess, "CREATE_NO_WINDOW", 0x08000000, raising=False)
+    monkeypatch.setattr(_launcher.sys, "platform", platform)
+    monkeypatch.setattr(_launcher.subprocess, "CREATE_NO_WINDOW", 0x08000000, raising=False)
     stdin = Mock(drain=AsyncMock())
     stdout = Mock(readline=AsyncMock(return_value=b"ready 127.0.0.1:43123\n" if platform == "win32" else b"ready\n"))
     process = Mock(stdin=stdin, stdout=stdout, returncode=None, wait=AsyncMock(return_value=0))
     spawn = AsyncMock(return_value=process)
-    monkeypatch.setattr(cli.asyncio, "create_subprocess_exec", spawn)
-    monkeypatch.setattr(cli.secrets, "token_hex", lambda _: "fixture-token")
+    monkeypatch.setattr(_launcher.asyncio, "create_subprocess_exec", spawn)
+    monkeypatch.setattr(_launcher.secrets, "token_hex", lambda _: "fixture-token")
     address = {"example": {"*": True}}
     modules = {"model": {"command": ["python", "-m", "yami.first_turn_model_next"], "access": {}}}
     result = AsyncMock(return_value=wire.ChangeAck(status=wire.CHANGE_STATUS_NO_CHANGE))
@@ -83,12 +87,12 @@ def test_shared_bootstrap_keeps_platform_lifetime_and_yields_after_ack(platform,
     monkeypatch.setattr(cli_next, "Peer", peer)
 
     async def check():
-        async with cli_next.launch("router", tmp_path / "router.jsonl", modules, subscriptions=[address]) as opened:
+        async with cli.launch("router", tmp_path / "router.jsonl", modules, subscriptions=[address]) as opened:
             opened.subscribe.assert_called_once_with(address)
             result.assert_awaited_once()
 
     asyncio.run(check())
-    assert spawn.call_args.args == (("router",) if platform == "win32" else ("router", str(cli.os.getpid())))
+    assert spawn.call_args.args == (("router",) if platform == "win32" else ("router", str(_launcher.os.getpid())))
     assert stdin.close.called
     assert process.terminate.called == (platform == "linux")
     process.wait.assert_awaited_once()

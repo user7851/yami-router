@@ -76,8 +76,9 @@ class RequestRejected(Exception):
         super().__init__(f"request {request_id}: {wire.ErrorCode.Name(code)}")
 
 
-def _encode(value):
-    return json.dumps(value, ensure_ascii=False, allow_nan=False,
+def encode(value, *, ensure_ascii=True):
+    """Encode compact JSON, escaping non-ASCII by default for application byte budgets."""
+    return json.dumps(value, ensure_ascii=ensure_ascii, allow_nan=False,
                       separators=(",", ":")).encode("utf-8")
 
 
@@ -390,7 +391,7 @@ class Peer:
             raise ValueError("invalid operation name")
         if not _valid_budget(timeout_ms):
             raise ValueError("timeout_ms must be between 1 and 300000")
-        body = wire.Call(operation=operation, json=_encode(value), timeout_ms=timeout_ms)
+        body = wire.Call(operation=operation, json=encode(value, ensure_ascii=False), timeout_ms=timeout_ms)
         if target is not None:
             if not isinstance(target, wire.PeerRef) or not _valid_ref(target):
                 raise ValueError("target must be a valid PeerRef")
@@ -401,37 +402,39 @@ class Peer:
         """Reply to an Invoke; NOT_FOUND means the router did not accept the reply."""
         if not isinstance(invocation, Invocation) or invocation._peer is not self:
             raise ValueError("Complete requires an invocation from this Peer")
-        body = wire.Complete(invocation_id=invocation.invocation_id, json=_encode(value),
+        body = wire.Complete(invocation_id=invocation.invocation_id, json=encode(value, ensure_ascii=False),
                              succeeded=succeeded)
         return self._submit(wire.ClientFrame(complete=body), "change_ack")
 
     def publish(self, value):
-        return self._submit(wire.ClientFrame(publish=wire.Publish(json=_encode(value))),
+        return self._submit(wire.ClientFrame(publish=wire.Publish(json=encode(value, ensure_ascii=False))),
                             "publish_ack")
 
     def subscribe(self, address):
-        change = wire.SubscriptionChange(add=_encode(address))
+        change = wire.SubscriptionChange(add=encode(address, ensure_ascii=False))
         return self._submit(wire.ClientFrame(subscription_change=change), "change_ack")
 
     def unsubscribe(self, address):
-        change = wire.SubscriptionChange(remove=_encode(address))
+        change = wire.SubscriptionChange(remove=encode(address, ensure_ascii=False))
         return self._submit(wire.ClientFrame(subscription_change=change), "change_ack")
 
     def replace_subscription(self, old, new):
-        change = wire.SubscriptionChange(replace=wire.Replacement(old=_encode(old), new=_encode(new)))
+        change = wire.SubscriptionChange(replace=wire.Replacement(
+            old=encode(old, ensure_ascii=False), new=encode(new, ensure_ascii=False),
+        ))
         return self._submit(wire.ClientFrame(subscription_change=change), "change_ack")
 
     def state_read(self, addresses):
-        body = wire.StateRead(json=_encode({"addresses": list(addresses)}))
+        body = wire.StateRead(json=encode({"addresses": list(addresses)}, ensure_ascii=False))
         return self._submit(wire.ClientFrame(state_read=body), "result_part", mutating=False)
 
     def state_write(self, edits):
-        data = _encode({"edits": list(edits)})
+        data = encode({"edits": list(edits)}, ensure_ascii=False)
         return self._submit(wire.ClientFrame(state_write=wire.StateWrite(json=data)),
                             "result_part", write_data=data)
 
     def state_delete(self, edits):
-        body = wire.StateDelete(json=_encode({"edits": list(edits)}))
+        body = wire.StateDelete(json=encode({"edits": list(edits)}, ensure_ascii=False))
         return self._submit(wire.ClientFrame(state_delete=body), "result_part")
 
     def cancel(self, target):

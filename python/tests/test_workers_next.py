@@ -6,9 +6,8 @@ from types import SimpleNamespace
 import grpc
 import pytest
 
-from yami import context_next, router_link_next_pb2 as wire, tools_next
-from yami.client import encode
-from yami.client_next import ConnectionClosed, OutcomeUnknown, Peer
+from yami import context as context_next, router_link_next_pb2 as wire, tools as tools_next
+from yami.client import ConnectionClosed, OutcomeUnknown, Peer, encode
 
 
 def presence(name, generation, *operations):
@@ -101,6 +100,7 @@ def test_context_next_reopens_sqlite_and_keeps_idempotence_after_late_complete(t
                 (4, context_next.APPEND, {**turn, "output": []}, False, {"error": "invalid_request"}),
                 (5, context_next.LOAD, {"session_id": "one"}, True,
                  {"turns": [{"turn_id": "t1", "input": "hello", "output": "HELLO"}]}),
+                (6, context_next.LOAD, {"session_id": "other"}, True, {"turns": []}),
             ):
                 reply = await invoke(requests, context, request_id, operation, request)
                 assert (reply.succeeded, reply.json) == (succeeded, encode(result))
@@ -115,7 +115,7 @@ def test_context_next_reopens_sqlite_and_keeps_idempotence_after_late_complete(t
 def test_tools_next_initial_catalog_refresh_failure_recovery_and_real_mcp(tmp_path, monkeypatch):
     pytest.importorskip("mcp")
     flag = tmp_path / "disable-uppercase"
-    original_listing = tools_next.tools.list_catalog
+    original_listing = tools_next.list_catalog
 
     async def check():
         listings = asyncio.Queue()
@@ -146,28 +146,32 @@ def test_tools_next_initial_catalog_refresh_failure_recovery_and_real_mcp(tmp_pa
                  {"text": "STRASSE"}),
                 (5, tools_next.INVOKE, {"name": "uppercase", "arguments": {"text": []}}, False,
                  {"error": "invalid_request"}),
+                (6, tools_next.INVOKE, {"name": "not-a-tool", "arguments": {"text": "hello"}}, False,
+                 {"error": "tool_failed"}),
+                (7, tools_next.INVOKE, {"name": "uppercase", "arguments": {"text": "\u03b0" * 4096}}, False,
+                 {"error": "tool_failed"}),
             ):
                 reply = await invoke(requests, context, request_id, operation, request)
                 assert (reply.succeeded, json.loads(reply.json)) == (succeeded, result)
             flag.touch()
             await listing({"tools": []})
-            reply = await invoke(requests, context, 6, tools_next.CATALOG, {})
+            reply = await invoke(requests, context, 8, tools_next.CATALOG, {})
             assert reply.succeeded and reply.json == b'{"tools":[]}'
-            reply = await invoke(requests, context, 7, tools_next.INVOKE,
+            reply = await invoke(requests, context, 9, tools_next.INVOKE,
                                  {"name": "uppercase", "arguments": {"text": "hello"}})
             assert not reply.succeeded and reply.json == b'{"error":"tool_failed"}'
             refresh_fails = True
             await listing(None)
-            reply = await invoke(requests, context, 8, tools_next.CATALOG, {})
+            reply = await invoke(requests, context, 10, tools_next.CATALOG, {})
             assert not reply.succeeded and reply.json == b'{"error":"catalog_unavailable"}'
             refresh_fails = False
             flag.unlink()
             await listing(initial)
-            reply = await invoke(requests, context, 9, tools_next.CATALOG, {})
+            reply = await invoke(requests, context, 11, tools_next.CATALOG, {})
             assert reply.succeeded and json.loads(reply.json) == initial
 
-        monkeypatch.setattr(tools_next.tools, "list_catalog", list_catalog)
-        monkeypatch.setattr(tools_next.tools, "_REFRESH_SECONDS", 0.01)
+        monkeypatch.setattr(tools_next, "list_catalog", list_catalog)
+        monkeypatch.setattr(tools_next, "_REFRESH_SECONDS", 0.01)
         async with router("tools", script, others=[presence("model", 2)]) as peer:
             await expect_router_close(tools_next.serve(flag, peer=peer))
 

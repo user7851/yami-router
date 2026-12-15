@@ -5,11 +5,11 @@ from functools import partial
 import json
 
 from . import router_link_next_pb2 as wire
+from ._first_turn_model import CALL_TIMEOUT_MS, CALL_WAIT_SECONDS, decode_reply, emit_turn, model_args
 from ._worker_next import peer_from_env
 from .client_next import CallNotSent, ConnectionClosed, OutcomeUnknown, ProtocolError, RequestRejected
 from .first_turn import READY, REQUEST
-from .first_turn_model import CALL_TIMEOUT_MS, CALL_WAIT_SECONDS, decode_reply, emit_turn, model_args
-from .tools_next import INVOKE, read_catalog
+from .tools import INVOKE, read_catalog
 
 
 _CALL_OUTCOMES = {

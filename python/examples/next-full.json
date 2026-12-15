@@ -2,7 +2,7 @@
   "first_turn": "model",
   "modules": {
     "model": {
-      "command": ["python", "-m", "yami.first_turn_model_next", "--tools-owner", "tools", "--session-id", "demo"],
+      "command": ["python", "-m", "yami.first_turn_model", "--tools-owner", "tools", "--session-id", "demo"],
       "access": {
         "subscribe": [{"first_turn": {"request": true}}],
         "publish": [
@@ -15,11 +15,11 @@
       }
     },
     "tools": {
-      "command": ["python", "-m", "yami.tools_next", "--disable-flag", "./disable-uppercase"],
+      "command": ["python", "-m", "yami.tools", "--disable-flag", "./disable-uppercase"],
       "access": {"provide": ["chat.tools.catalog", "chat.tools.invoke"]}
     },
     "context": {
-      "command": ["python", "-m", "yami.context_next", "./first-turn-history.sqlite3"],
+      "command": ["python", "-m", "yami.context", "./first-turn-history.sqlite3"],
       "restart_limit": 1,
       "access": {"provide": ["chat.context.load", "chat.context.append"]}
     }

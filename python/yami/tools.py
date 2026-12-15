@@ -6,14 +6,16 @@ from contextlib import asynccontextmanager
 import json
 from pathlib import Path
 
-from .client import Peer, encode
+from . import router_link_next_pb2 as wire
+from ._worker_next import peer_from_env, serve_invocations
+from .client import CallNotSent, ConnectionClosed, OutcomeUnknown, RequestRejected, encode
 
 
-CATALOG = "chat.tools"
+CATALOG = "chat.tools.catalog"
 INVOKE = "chat.tools.invoke"
 _NAME = "uppercase"
 _MAX_TEXT = 4096
-_MAX_RESULT_JSON = 60 * 1024  # Leave room within the router's 64 KiB JSON limit.
+_MAX_RESULT_JSON = 60 * 1024  # Bound the demo tool's output independently of the wire.
 _REFRESH_SECONDS = 0.25
 
 
@@ -78,13 +80,44 @@ async def list_catalog(session):
                       for tool in listing.tools]}
 
 
-async def publish_catalog(peer, session, previous=None):
-    catalog = await list_catalog(session)
-    if catalog != previous:
-        outcome = await peer.set_variable(CATALOG, catalog)
-        if outcome.outcome != "accepted":
-            raise RuntimeError(f"router rejected {CATALOG}: {outcome.reason}")
-    return catalog
+def _active_provider(peer, owner):
+    presence = peer.peers.get(owner)
+    if presence is not None and presence.phase == wire.PHASE_ACTIVE and CATALOG in presence.operations:
+        return presence.peer
+    return None
+
+
+async def read_catalog(peer, owner, *, timeout_ms=5000):
+    """Return (executor PeerRef, catalog) from the configured live provider, or None.
+
+    Pass the returned executor as the exact target when invoking a tool chosen
+    from this catalog. An empty tools list is a successful answer.
+    """
+    target = _active_provider(peer, owner)
+    if target is None:
+        return None
+    try:
+        result = await peer.call(CATALOG, {}, target=target, timeout_ms=timeout_ms).result()
+    except (CallNotSent, ConnectionClosed, OutcomeUnknown, RequestRejected):
+        return None
+    if (result.outcome != wire.CALL_OUTCOME_SUCCEEDED or result.executor != target
+            or _active_provider(peer, owner) != target):
+        return None
+    try:
+        catalog = json.loads(result.json)
+    except (ValueError, RecursionError):
+        return None
+    if not isinstance(catalog, dict) or catalog.keys() != {"tools"} or not isinstance(catalog["tools"], list):
+        return None
+    names = set()
+    for tool in catalog["tools"]:
+        if not isinstance(tool, dict) or not isinstance(tool.get("inputSchema"), dict):
+            return None
+        name = tool.get("name")
+        if not isinstance(name, str) or not name or name in names:
+            return None
+        names.add(name)
+    return target, catalog
 
 
 async def invoke_tool(session, payload, timeout_ms):
@@ -113,28 +146,42 @@ async def invoke_tool(session, payload, timeout_ms):
     return True, value
 
 
-async def serve(disable_flag=None):
+async def serve(disable_flag=None, *, peer=None):
+    from mcp import MCPError
+
     async with demo_session(disable_flag) as session:
-        async with Peer.from_env(operations=[INVOKE]) as peer:
-            catalog = await publish_catalog(peer, session)
+        catalog = await list_catalog(session)
 
-            async def refresh():
-                nonlocal catalog
-                while True:
-                    await asyncio.sleep(_REFRESH_SECONDS)
-                    catalog = await publish_catalog(peer, session, catalog)
-
-            async with asyncio.TaskGroup() as tasks:
-                refresh_task = tasks.create_task(refresh()) if disable_flag is not None else None
+        async def refresh_catalog():
+            nonlocal catalog
+            while True:
+                await asyncio.sleep(_REFRESH_SECONDS)
                 try:
-                    async for frame in peer.events():
-                        if frame.HasField("invoke") and frame.invoke.operation == INVOKE:
-                            succeeded, result = await invoke_tool(session, frame.invoke.json,
-                                                                  frame.invoke.timeout_ms)
-                            await peer.reply(frame.id, result, succeeded=succeeded)
+                    catalog = await list_catalog(session)
+                except (MCPError, TimeoutError):
+                    # A failed MCP refresh must not leave a trusted stale list.
+                    catalog = None
+
+        async def handle(invocation):
+            if invocation.operation == INVOKE:
+                return await invoke_tool(session, invocation.json, invocation.timeout_ms)
+            if invocation.operation == CATALOG:
+                # Invoke JSON has already been validated by Peer. Require {}.
+                if json.loads(invocation.json) != {}:
+                    return False, {"error": "invalid_request"}
+                if catalog is None:
+                    return False, {"error": "catalog_unavailable"}
+                return True, catalog
+            return False, {"error": "unsupported_operation"}
+
+        async with (peer_from_env() if peer is None else peer) as connection:
+            async with asyncio.TaskGroup() as tasks:
+                refresh = tasks.create_task(refresh_catalog()) if disable_flag is not None else None
+                try:
+                    await serve_invocations(connection, [CATALOG, INVOKE], handle)
                 finally:
-                    if refresh_task is not None:
-                        refresh_task.cancel()
+                    if refresh is not None:
+                        refresh.cancel()
 
 
 def main():

@@ -7,14 +7,15 @@ import json
 from pathlib import Path
 import sqlite3
 
-from .client import Peer, encode
+from ._worker_next import peer_from_env, serve_invocations
+from .client import encode
 
 
 LOAD = "chat.context.load"
 APPEND = "chat.context.append"
 _MAX_TURNS = 16
 _MAX_ID_JSON = 256
-# The router caps each JSON value at 64 KiB. Keep room for the reply wrapper.
+# Keep the history reply bounded independently of the wire envelope limit.
 _MAX_HISTORY_JSON = 60 * 1024
 
 
@@ -111,13 +112,13 @@ def open_history(database):
         yield History(connection)
 
 
-async def serve(database):
+async def serve(database, *, peer=None):
     with open_history(database) as history:
-        async with Peer.from_env(operations=[LOAD, APPEND]) as peer:
-            async for frame in peer.events():
-                if frame.HasField("invoke"):
-                    succeeded, result = history.handle(frame.invoke.operation, frame.invoke.json)
-                    await peer.reply(frame.id, result, succeeded=succeeded)
+        async def handle(invocation):
+            return history.handle(invocation.operation, invocation.json)
+
+        async with (peer_from_env() if peer is None else peer) as connection:
+            await serve_invocations(connection, [LOAD, APPEND], handle)
 
 
 def main():

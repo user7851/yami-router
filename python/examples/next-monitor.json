@@ -3,7 +3,7 @@
   "seed": [{"address": {"example": {"locale": true}}, "value": "en"}],
   "modules": {
     "model": {
-      "command": ["python", "-m", "yami.first_turn_model_next"],
+      "command": ["python", "-m", "yami.first_turn_model"],
       "access": {
         "subscribe": [{"first_turn": {"request": true}}],
         "publish": [

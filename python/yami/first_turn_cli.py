@@ -8,9 +8,8 @@ import os
 from queue import SimpleQueue
 import sys
 from threading import Thread
-from uuid import uuid4
 
-from .first_turn import DELTA, DEMO_TOOL, DONE, ERROR, MAX_TEXT, READY, REQUEST
+from .first_turn import DELTA, DEMO_TOOL, DONE, ERROR, MAX_TEXT
 
 
 async def stdin_lines():
@@ -119,61 +118,3 @@ class TurnInput:
                 show_error("input_too_long")
                 continue
             await self.turn(peer, text, tool=tool)
-
-
-class FirstTurn(TurnInput):
-    def __init__(self, model):
-        self.model = model
-        self.ready = asyncio.Event()
-        self.generation = None
-        self.pending = None
-
-    def participant(self, participant):
-        if (participant.id == self.model and not participant.connected
-                and participant.generation == self.generation):
-            self.ready.clear()
-            self.generation = None
-            if self.pending is not None:
-                _, completed = self.pending
-                if not completed.done():
-                    completed.set_result("model_disconnected")
-
-    def event(self, event, value):
-        """Return whether a demo message should be shown by the CLI."""
-        kind = event.message.type
-        if event.sender != self.model or not isinstance(value, dict):
-            return False
-        if kind == READY and value == {}:
-            self.generation = event.generation
-            self.ready.set()
-            return True
-        if event.generation != self.generation or self.pending is None:
-            return False
-        return accept_response(kind, value, *self.pending)
-
-    async def turn(self, peer, text, *, tool=None):
-        turn_id = uuid4().hex
-        try:
-            async with asyncio.timeout(10):
-                await self.ready.wait()
-        except TimeoutError:
-            show_error("model_not_ready", turn_id)
-            return
-        completed = asyncio.get_running_loop().create_future()
-        self.pending = turn_id, completed
-        request = {"turn_id": turn_id, "text": text}
-        if tool is not None:
-            request["tool"] = tool
-        try:
-            async with asyncio.timeout(10):
-                result, = await peer.publish([(REQUEST, request)])
-                if result.outcome != "accepted":
-                    show_error(result.reason, turn_id)
-                elif not result.queued:
-                    show_error("request_not_queued", turn_id)
-                elif reason := await completed:
-                    show_error(reason, turn_id)
-        except TimeoutError:
-            show_error("turn_timeout", turn_id)
-        finally:
-            self.pending = None

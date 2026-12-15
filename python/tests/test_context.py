@@ -1,59 +1,8 @@
-import asyncio
 from contextlib import closing
 import sqlite3
 
 from yami import context
-from yami import router_link_pb2 as wire
 from yami.client import encode
-
-
-def test_participant_reopens_history_and_replays_safely(tmp_path, monkeypatch):
-    database = tmp_path / "history.sqlite3"
-    turn = {"session_id": "one", "turn_id": "t1", "input": "hello", "output": "HELLO"}
-
-    async def run(*calls):
-        replies = []
-
-        class FakePeer:
-            @classmethod
-            def from_env(cls, *, operations):
-                assert operations == ["chat.context.load", "chat.context.append"]
-                return cls()
-
-            async def __aenter__(self):
-                return self
-
-            async def __aexit__(self, *_):
-                pass
-
-            async def events(self):
-                for index, (operation, request) in enumerate(calls):
-                    yield wire.ServerFrame(id=str(index), invoke=wire.Invoke(
-                        operation=operation, json=encode(request), timeout_ms=500,
-                    ))
-
-            async def reply(self, invocation_id, result, *, succeeded):
-                assert invocation_id == str(len(replies))
-                replies.append((succeeded, result))
-
-        monkeypatch.setattr(context, "Peer", FakePeer)
-        await context.serve(database)
-        return replies
-
-    assert asyncio.run(run((context.APPEND, turn))) == [(True, {"inserted": True})]
-    assert asyncio.run(run(
-        (context.APPEND, turn),
-        (context.APPEND, {**turn, "output": "changed"}),
-        (context.LOAD, {"session_id": "one"}),
-        (context.LOAD, {"session_id": "other"}),
-        (context.APPEND, {**turn, "session_id": "other"}),
-    )) == [
-        (True, {"inserted": False}),
-        (False, {"error": "turn_conflict"}),
-        (True, {"turns": [{"turn_id": "t1", "input": "hello", "output": "HELLO"}]}),
-        (True, {"turns": []}),
-        (True, {"inserted": True}),
-    ]
 
 
 def test_history_load_is_bounded_and_chronological():

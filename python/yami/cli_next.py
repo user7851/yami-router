@@ -8,10 +8,10 @@ import signal
 import sys
 
 from . import first_turn_cli_next, router_link_next_pb2 as wire
-from .cli import _main, _router_process
+from ._launcher import router_process, run_cli
 from .client_next import ConnectionClosed, OutcomeUnknown, Peer, ProtocolError, RequestRejected
 from .first_turn_cli import show_row
-from .tools_next import CATALOG as CATALOG_OPERATION
+from .tools import CATALOG
 
 
 _SETUP_SECONDS = 10
@@ -32,6 +32,8 @@ def _address_steps(address):
 
 
 def _validate_access(modules):
+    if not isinstance(modules, dict):
+        raise ValueError("modules must be an object")
     for name, module in modules.items():
         if not isinstance(module, dict) or module.keys() - {"command", "restart_limit", "access"}:
             raise ValueError(f"module {name}: expected command, restart_limit and/or access")
@@ -66,7 +68,8 @@ async def _subscribe(peer, subscriptions):
 @asynccontextmanager
 async def launch(binary, journal, modules, *, subscriptions=()):
     """Open an owner Peer and acknowledge initial subscriptions; caller activates it."""
-    async with _router_process(binary, journal, modules) as (endpoint, token):
+    _validate_access(modules)
+    async with router_process(binary, journal, modules) as (endpoint, token):
         target = endpoint if sys.platform == "win32" else f"unix:{endpoint}"
         async with Peer(target, "cli", token) as peer:
             await _subscribe(peer, subscriptions)
@@ -79,8 +82,8 @@ def _profile(config):
     modules = config.get("modules", {})
     seed = config.get("seed", [])
     subscriptions = config.get("subscriptions", [])
-    if not isinstance(modules, dict) or not isinstance(seed, list) or not isinstance(subscriptions, list):
-        raise ValueError("modules must be an object; seed and subscriptions must be lists")
+    if not isinstance(seed, list) or not isinstance(subscriptions, list):
+        raise ValueError("seed and subscriptions must be lists")
     _validate_access(modules)
     for edit in seed:
         if not isinstance(edit, dict) or edit.keys() != {"address", "value"}:
@@ -97,7 +100,7 @@ def _profile(config):
         if not isinstance(model, str) or model not in modules:
             raise ValueError("first_turn must name a configured model module")
         providers = [name for name, module in modules.items()
-                     if CATALOG_OPERATION in module.get("access", {}).get("provide", [])]
+                     if CATALOG in module.get("access", {}).get("provide", [])]
         if len(providers) > 1:
             raise ValueError("first_turn requires at most one configured catalog provider")
         tools_owner = next(iter(providers), None)
@@ -225,8 +228,8 @@ def _load_config(text):
 
 
 def main():
-    _main(_run, prog="yami-next", description=__doc__, load_config=_load_config,
-          extra_errors=(OutcomeUnknown, RequestRejected, ExceptionGroup))
+    run_cli(_run, prog="yami", description=__doc__, load_config=_load_config,
+            extra_errors=(OutcomeUnknown, RequestRejected, ExceptionGroup))
 
 
 if __name__ == "__main__":
