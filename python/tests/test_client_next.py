@@ -127,18 +127,27 @@ class NextPeerTests(unittest.IsolatedAsyncioTestCase):
             await deliveries.aclose()
 
     async def test_uploads_round_robin_and_results_interleave_with_delivery(self):
+        observed = []
+        frames_sent = []
+
+        async def receive(requests):
+            frame = await anext(requests)
+            if not frame.HasField("publish"):
+                frames_sent.append(("send", frame.request_id, frame.ByteSize(), False))
+            return frame
+
         async def scenario(requests, context):
             uploads = {}
             docs = {}
             trace = []
             for index in range(3):
-                opening = await anext(requests)
+                opening = await receive(requests)
                 trace.append((opening.request_id, opening.WhichOneof("body")))
                 if index < 2:
                     self.assertEqual(opening.state_write.WhichOneof("input"), "upload_bytes")
                     uploads[opening.request_id] = opening.state_write.upload_bytes
                     docs[opening.request_id] = bytearray()
-                    part = await anext(requests)
+                    part = await receive(requests)
                     trace.append((part.request_id, part.WhichOneof("body")))
                     self.assertEqual(part.upload_part.index, index)
                     docs[part.request_id].extend(part.upload_part.data)
@@ -148,7 +157,7 @@ class NextPeerTests(unittest.IsolatedAsyncioTestCase):
             indices = {1: 2, 2: 0}
             next_id = 2
             while uploads:
-                part = await anext(requests)
+                part = await receive(requests)
                 self.assertEqual(part.WhichOneof("body"), "upload_part")
                 self.assertEqual(part.request_id, next_id)
                 chunk = part.upload_part
@@ -177,6 +186,7 @@ class NextPeerTests(unittest.IsolatedAsyncioTestCase):
             return peer.state_write([{"address": {"x": True}, "value": "é" * (CAP // 2 + index)}])
 
         async with self.router(scenario, part_bytes=CAP // 4) as peer, peer:
+            peer._state_observer = lambda *event: observed.append(event)
             one, two = write(peer, 1), write(peer, 2)
             publish = peer.publish({"event": 1})
             self.assertEqual((await publish.result()).queued, 1)
@@ -185,6 +195,11 @@ class NextPeerTests(unittest.IsolatedAsyncioTestCase):
                                                                   json=b'{"delivered":true}'))
             self.assertEqual(await two.result(), {"value": Decimal("0.1")})
             self.assertEqual(await one.result(), {"value": "é"})
+            self.assertEqual([event for event in observed if event[0] == "send"], frames_sent)
+            for ticket in (one, two):
+                events = [event[0] for event in observed if event[1] == ticket.request_id]
+                self.assertEqual(events[-3:], ["part", "part", "parsed"])
+            self.assertFalse(any(event[1] == publish.request_id for event in observed))
             await deliveries.aclose()
 
     async def test_part_sizing_rechecks_last_and_variable_width_fields(self):

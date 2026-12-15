@@ -240,6 +240,10 @@ class _Pending:
 class Peer:
     """Connect to an explicit gRPC target (e.g. localhost:1234 or unix:/path)."""
 
+    # Private dev instrumentation. Callbacks must be synchronous and non-raising.
+    # Arguments: event, request ID, serialized protobuf bytes (zero for parsed), last.
+    _state_observer = None
+
     def __init__(self, target, participant, token, *, part_bytes=256 * 1024,
                  handshake_timeout=5, max_pending=1024, max_deliveries=64,
                  max_invocations=64, max_peer_changes=64):
@@ -469,6 +473,8 @@ class Peer:
                     self._writable.clear()
                     await self._writable.wait()
                     continue
+                if self._state_observer is not None and request.command in ("state_read", "state_write"):
+                    self._state_observer("send", request_id, len(payload), False)
                 del request
                 await self._stream.write(payload)
                 del payload
@@ -486,9 +492,12 @@ class Peer:
         if len(data) > MAX_FRAME:
             raise ProtocolError("server envelope exceeds 8 MiB")
         try:
-            return wire.ServerFrame.FromString(data)
+            frame = wire.ServerFrame.FromString(data)
         except DecodeError as error:
             raise ProtocolError("malformed server protobuf") from error
+        if self._state_observer is not None and frame.HasField("result_part"):
+            self._state_observer("part", frame.request_id, len(data), frame.result_part.last)
+        return frame
 
     @property
     def generation(self):
@@ -675,6 +684,8 @@ class Peer:
             request.lost(cause)
             self._abort(cause)
         else:
+            if self._state_observer is not None and request.command in ("state_read", "state_write"):
+                self._state_observer("parsed", request.operation.request_id, 0, True)
             request.future.set_result(result if call_result is None else call_result)
 
     async def deliveries(self):
