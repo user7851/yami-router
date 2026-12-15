@@ -20,6 +20,7 @@ Implement the [next RouterLink contract](protocol/routerlink-next.md) on the sta
 - [Next IDL and generated bindings](IMPLEMENTATION-NEXT-IDL.md): versioned, additive schema for the agreed work in progress before service and client cutover.
 - [State command codec](IMPLEMENTATION-NEXT-STATE-CODEC.md) and [upload assembly](IMPLEMENTATION-NEXT-TRANSFER-CORE.md): isolate document validation and staging before connecting the service.
 - [Publication routing](IMPLEMENTATION-NEXT-ROUTING.md) and [base Python Peer](IMPLEMENTATION-NEXT-PYTHON-PEER.md): implement and verify the two ends of the new protocol.
+- [Server Connect and cutover](IMPLEMENTATION-NEXT-CONNECT.md): integrate state, transfer, routing and delivery before switching the shipped service.
 - [Launcher and first-turn boundary](IMPLEMENTATION-NEXT-LAUNCHER.md): decide how to migrate the behaviors needed by the shipped consumers.
 - [Active client capabilities](IMPLEMENTATION-NEXT-RUNTIME-COMPAT.md): design the migration of calls, session lifecycle and role rules.
 - [Benchmark corpus](IMPLEMENTATION-NEXT-BENCH-CORPUS.md) and [measurement summaries](IMPLEMENTATION-NEXT-BENCH-METRICS.md): transport-independent tooling for the cross-platform gate.
