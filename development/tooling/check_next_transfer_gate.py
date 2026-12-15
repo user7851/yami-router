@@ -107,7 +107,7 @@ class WirePeer:
 
 
 @asynccontextmanager
-async def wire_peer(endpoint, token):
+async def wire_peer(endpoint, token, participant=OWNER):
     async with grpc.aio.insecure_channel(endpoint, options=(
         ("grpc.default_authority", "localhost"), ("grpc.enable_retries", 0),
         ("grpc.max_send_message_length", MAX_FRAME + 1),
@@ -115,7 +115,7 @@ async def wire_peer(endpoint, token):
     ), compression=grpc.Compression.NoCompression) as channel:
         connect = channel.stream_stream(CONNECT)
         try:
-            hello = wire.ClientFrame(hello=wire.Hello(participant=OWNER, token=token)).SerializeToString()
+            hello = wire.ClientFrame(hello=wire.Hello(participant=participant, token=token)).SerializeToString()
             # Public Peer closes by cancellation; the old generation can still
             # be departing. Retry admission only, before submitting any work.
             while True:
