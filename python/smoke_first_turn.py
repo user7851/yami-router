@@ -24,18 +24,27 @@ async def launch(router, profile):
     config = json.loads((EXAMPLES / f"first-turn-{profile}.json").read_text(encoding="utf-8"))
     for module in config["modules"].values():
         module["command"][0] = sys.executable
+    command = [sys.executable, "-u", "-m", "yami.cli", "--router", str(router),
+               "--journal", "journal.jsonl", "--config", "config.json"]
+    async with launch_demo(command, config) as app:
+        yield app
+
+
+@asynccontextmanager
+async def launch_demo(command, config, *, demo=None):
     with tempfile.TemporaryDirectory(prefix="yami-app-smoke-") as directory:
         work = Path(directory)
         (work / "config.json").write_text(json.dumps(config), encoding="utf-8")
         process = await asyncio.create_subprocess_exec(
-            sys.executable, "-u", "-m", "yami.cli", "--router", str(router),
-            "--journal", "journal.jsonl", "--config", "config.json", cwd=work,
+            *command, cwd=work,
             stdin=asyncio.subprocess.PIPE, stdout=asyncio.subprocess.PIPE,
         )
-        app = Demo(process, work)
+        app = (demo or Demo)(process, work)
+        completed = False
         try:
-            await app.until(lambda row: row.get("type") == "first_turn.ready")
+            await app.until(app.is_ready)
             yield app
+            completed = True
         finally:
             process.stdin.close()
             try:
@@ -45,9 +54,10 @@ async def launch(router, profile):
                     process.kill()
                 await process.wait()
                 raise
-            if process.returncode != 0:
-                raise RuntimeError(f"demo exited with code {process.returncode}")
-            assert read_journal(app.journal)[-1]["action"] == "router.stop"
+            if completed:
+                if process.returncode != 0:
+                    raise RuntimeError(f"demo exited with code {process.returncode}")
+                assert read_journal(app.journal)[-1]["action"] == "router.stop"
 
 
 class Demo:
@@ -58,6 +68,12 @@ class Demo:
         self.participants = {}
         self.catalog = None
 
+    def is_ready(self, row):
+        return row.get("type") == "first_turn.ready"
+
+    def is_active(self, row, participant):
+        return row.get("participant") == participant and row["connected"]
+
     async def until(self, condition):
         async with asyncio.timeout(10):
             while (line := await self.process.stdout.readline()):
@@ -65,7 +81,7 @@ class Demo:
                 if "error" in row or row.get("type") == "first_turn.error":
                     raise RuntimeError(f"turn failed: {row}")
                 if "participant" in row:
-                    self.participants[row["participant"]] = row["connected"]
+                    self.participants[row["participant"]] = self.is_active(row, row["participant"])
                 if row.get("variable") == "chat.tools" and row["owner"] == "tools":
                     self.catalog = row["value"]
                 if condition(row):
@@ -85,8 +101,11 @@ class Demo:
             return row.get("type") == "first_turn.done"
 
         done = (await self.until(received))["value"]
-        assert all(part["turn_id"] == done["turn_id"] for part in fragments), fragments
+        self.check_turn(fragments, done, metadata)
         assert "".join(part["text"] for part in fragments) == expected, fragments
+
+    def check_turn(self, fragments, done, metadata):
+        assert all(part["turn_id"] == done["turn_id"] for part in fragments), fragments
         assert done == {"turn_id": done["turn_id"], **metadata}, done
 
     def pid(self, module):
@@ -94,14 +113,14 @@ class Demo:
                     if row["action"] == "module.start" and row["details"]["id"] == module)
 
 
-async def smoke(router):
-    async with launch(router, "minimal") as app:
+async def smoke(router, *, start=launch, full_profile="with-history", v1_call_journal=True):
+    async with start(router, "minimal") as app:
         await app.turn("hello-minimal", "Echo: hello-minimal", ending="\r\n")
         await app.turn("eof-minimal", "Echo: eof-minimal", ending="")
         assert not any(row["action"] == "call" for row in read_journal(app.journal))
     print("minimal profile, CRLF and unterminated line at EOF: OK", flush=True)
 
-    async with launch(router, "with-history") as app:
+    async with start(router, full_profile) as app:
         if not (app.participants.get("context") and app.catalog and app.catalog["tools"]):
             await app.until(lambda _: app.participants.get("context") and app.catalog and app.catalog["tools"])
         await app.turn("/uppercase private-smoke-input", "Uppercase: PRIVATE-SMOKE-INPUT",
@@ -111,7 +130,7 @@ async def smoke(router):
             # Terminate the actual manager and wait for its supervised replacement.
             os.kill(app.pid("context"), signal.SIGKILL)
             await app.until(lambda row: row.get("participant") == "context" and not row["connected"])
-            await app.until(lambda row: row.get("participant") == "context" and row["connected"])
+            await app.until(lambda row: app.is_active(row, "context"))
         flag = app.work / "disable-uppercase"
         flag.touch()
         await app.until(lambda _: app.catalog == {"tools": []})
@@ -120,7 +139,7 @@ async def smoke(router):
 
         flag.unlink()
         await app.until(lambda _: app.catalog and app.catalog["tools"])
-        if sys.platform == "linux":
+        if sys.platform == "linux" and v1_call_journal:
             # Pause only the demo executor so the queued call hits its deadline.
             tool_pid = app.pid("tools")
             os.kill(tool_pid, signal.SIGSTOP)
@@ -133,18 +152,19 @@ async def smoke(router):
             await app.turn("/uppercase restored", "Uppercase: RESTORED",
                            tool_outcome="succeeded", history_used=2, history_saved=True)
 
-        journal = read_journal(app.journal)
-        tool_calls = [row for row in journal if row["action"] == "call"
-                      and row["details"].get("operation") == "chat.tools.invoke"]
-        assert len(tool_calls) == 2, tool_calls
-        if sys.platform == "linux":
-            assert any(row["action"] == "call.reply" and row["outcome"] == "unknown"
-                       and row["details"]["reason"] == "deadline"
-                       and row["details"]["id"] == tool_calls[-1]["details"]["id"] for row in journal)
+        if v1_call_journal:
+            journal = read_journal(app.journal)
+            tool_calls = [row for row in journal if row["action"] == "call"
+                          and row["details"].get("operation") == "chat.tools.invoke"]
+            assert len(tool_calls) == 2, tool_calls
+            if sys.platform == "linux":
+                assert any(row["action"] == "call.reply" and row["outcome"] == "unknown"
+                           and row["details"]["reason"] == "deadline"
+                           and row["details"]["id"] == tool_calls[-1]["details"]["id"] for row in journal)
         assert b"private-smoke-input" not in app.journal.read_bytes().lower()
     print("full profile, history and catalog change: OK", flush=True)
     if sys.platform == "linux":
-        print("manager restart and unknown without retry: OK", flush=True)
+        print("manager restart and unknown without retry: OK" if v1_call_journal else "manager restart: OK", flush=True)
 
 
 if __name__ == "__main__":

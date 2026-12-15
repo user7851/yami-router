@@ -70,8 +70,16 @@ async def exchange(binary, directory):
                 reply = await peer.call("smoke.echo", [1, 2])
                 assert reply.outcome == "succeeded" and json.loads(reply.json) == [1, 2]
                 assert (await peer.call("smoke.missing", None)).outcome == "unavailable"
-            while not any(row["action"] == "module.restart_exhausted" for row in read_journal(journal)):
-                await asyncio.sleep(0.05)
+            await wait_restart_exhausted(journal)
+    check_exchange_journal(journal)
+
+
+async def wait_restart_exhausted(journal):
+    while not any(row["action"] == "module.restart_exhausted" for row in read_journal(journal)):
+        await asyncio.sleep(0.05)
+
+
+def check_exchange_journal(journal):
     rows = read_journal(journal)
     assert rows[-1]["action"] == "router.stop"
     assert len([r for r in rows if r["action"] == "module.restart"]) == 1
@@ -126,7 +134,7 @@ async def reap_boundary_children():
             await asyncio.sleep(0.05)
 
 
-async def abrupt_exit(binary, directory):
+async def abrupt_exit(binary, directory, *, owner_command=None, owner_ready=None):
     # Adopt this fixture's orphans so we can reap them even if PID 1 in CI does not.
     pr_set_child_subreaper = 36
     libc = ctypes.CDLL(None, use_errno=True)
@@ -141,19 +149,17 @@ async def abrupt_exit(binary, directory):
         "command": [sys.executable, str(Path(__file__).resolve()), "--boundary-worker", str(ready)],
         "restart_limit": 0,
     }}}), encoding="utf-8")
+    command = (owner_command or cli_owner_command)(binary, journal, config)
+    if owner_ready is None:
+        owner_ready = lambda row: row == {"participant": "cli", "connected": True}
     process = await asyncio.create_subprocess_exec(
-        sys.executable, "-m", "yami.cli", "--router", binary, "--journal", str(journal),
-        "--config", str(config),
+        *command,
         stdout=asyncio.subprocess.PIPE, env={**os.environ, "TMPDIR": str(directory)},
     )
     tracked = {}
     try:
         async with asyncio.timeout(10):
-            while line := await process.stdout.readline():
-                if json.loads(line) == {"participant": "cli", "connected": True}:
-                    break
-            else:
-                raise AssertionError("CLI exited before connecting")
+            await wait_owner_ready(process, owner_ready)
             router_pid, = direct_children(process.pid)
             while not ready.exists():
                 await asyncio.sleep(0.05)
@@ -201,7 +207,19 @@ async def abrupt_exit(binary, directory):
                 os.close(pidfd)
 
 
-async def windows_owner_exit(binary, directory):
+def cli_owner_command(binary, journal, config):
+    return [sys.executable, "-m", "yami.cli", "--router", binary, "--journal", str(journal),
+            "--config", str(config)]
+
+
+async def wait_owner_ready(process, matches):
+    while line := await process.stdout.readline():
+        if matches(json.loads(line)):
+            return
+    raise AssertionError("CLI exited before connecting")
+
+
+async def windows_owner_exit(binary, directory, *, owner_command=None, owner_ready=None):
     from ctypes import wintypes
 
     kernel = ctypes.WinDLL("kernel32", use_last_error=True)
@@ -218,13 +236,13 @@ async def windows_owner_exit(binary, directory):
     config.write_text(json.dumps({"modules": {"boundary": {
         "command": [sys.executable, str(Path(__file__).resolve()), "--boundary-worker", str(ready)],
     }}}), encoding="utf-8")
-    owner = await asyncio.create_subprocess_exec(
-        sys.executable, "-m", "yami.cli", "--router", binary, "--journal", str(journal),
-        "--config", str(config), stdout=asyncio.subprocess.PIPE,
-    )
+    command = (owner_command or cli_owner_command)(binary, journal, config)
+    owner = await asyncio.create_subprocess_exec(*command, stdout=asyncio.subprocess.PIPE)
     tracked = {}
     try:
         async with asyncio.timeout(10):
+            if owner_ready is not None:
+                await wait_owner_ready(owner, owner_ready)
             while not ready.exists():
                 if owner.returncode is not None:
                     raise AssertionError("owner exited before the module started")
