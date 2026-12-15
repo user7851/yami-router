@@ -10,12 +10,12 @@ Use Python 3.11 or newer. From the checkout root, in an active virtual environme
 
 ```sh
 # Linux, from the checkout root
-python -m yami.cli_next --router ./target/release/yami-router --journal ./yami-next.jsonl --config ./python/examples/next-minimal.json
+python -m yami.cli --router ./target/release/yami-router --journal ./yami-next.jsonl --config ./python/examples/next-minimal.json
 ```
 
 ```powershell
 # Windows, from the checkout root
-python -m yami.cli_next --router .\target\release\yami-router.exe --journal .\yami-next.jsonl --config .\python\examples\next-minimal.json
+python -m yami.cli --router .\target\release\yami-router.exe --journal .\yami-next.jsonl --config .\python\examples\next-minimal.json
 ```
 
 | Profile | What it starts and does |
@@ -30,7 +30,7 @@ CLI opens the owner Connect, awaits `Ready` and the ack of each profile subscrip
 
 ## Python Peer and session setup
 
-Use `from yami.client_next import Peer`. `Peer(target, participant, token, *, part_bytes=256*1024, handshake_timeout=5, max_pending=1024, max_deliveries=64, max_invocations=64, max_peer_changes=64)` is a single-use async context manager on one event loop. `async with` waits for `Ready`. Its properties `generation` and `peers` expose the current generation and a copy of the current presence map; `closed` is an `asyncio.Event`. The Peer reader keeps presence current; the application must consume changing presence if it stays connected. Consume each needed event stream from one task. Drain unused presence notifications on long-lived workers as well: if a bounded event queue fills, the Peer closes rather than silently losing events.
+Use `from yami.client import Peer`. `Peer(target, participant, token, *, part_bytes=256*1024, handshake_timeout=5, max_pending=1024, max_deliveries=64, max_invocations=64, max_peer_changes=64)` is a single-use async context manager on one event loop. `async with` waits for `Ready`. Its properties `generation` and `peers` expose the current generation and a copy of the current presence map; `closed` is an `asyncio.Event`. The Peer reader keeps presence current; the application must consume changing presence if it stays connected. Consume each needed event stream from one task. Drain unused presence notifications on long-lived workers as well: if a bounded event queue fills, the Peer closes rather than silently losing events.
 
 Commands are synchronous submissions that return an `Operation` with `request_id`; use `await operation.result()` for the terminal. Inputs are Python JSON-compatible values; the client encodes them. `Delivery.json`, `Invocation.json` and successful/failed `CallResult.json` are bytes. State results are assembled, decoded Python values (JSON fractions decode to `Decimal`; convert as appropriate before writing them back through the JSON encoder).
 
@@ -62,7 +62,7 @@ import os
 import sys
 
 from yami import router_link_next_pb2 as wire
-from yami.client_next import Peer
+from yami.client import Peer
 
 LOCALE = {"example": {"locale": True}}
 REQUEST = {"example": {"request": True}}
@@ -126,7 +126,7 @@ if __name__ == "__main__":
 
 ## Example: launch from your own host
 
-Save this as `next_echo_host.py` beside `next_echo_worker.py` and run `python next_echo_host.py <router-binary>` with the path to the matching Next executable. `yami.cli_next.launch(binary, journal, modules, *, subscriptions=())` owns the router subprocess and opens an owner Peer named `cli`; supplied subscriptions are acknowledged before it yields. It takes the modules map, not an entire CLI profile. Seed, activation, application I/O and calls are the host's responsibility. Use `launch` from the main thread on Linux or Windows.
+Save this as `next_echo_host.py` beside `next_echo_worker.py` and run `python next_echo_host.py <router-binary>` with the path to the matching Next executable. `yami.cli.launch(binary, journal, modules, *, subscriptions=())` owns the router subprocess and opens an owner Peer named `cli`; supplied subscriptions are acknowledged before it yields. It takes the modules map, not an entire CLI profile. Seed, activation, application I/O and calls are the host's responsibility. Use `launch` from the main thread on Linux or Windows.
 
 ```python
 import asyncio
@@ -135,7 +135,7 @@ from pathlib import Path
 import sys
 
 from yami import router_link_next_pb2 as wire
-from yami.cli_next import launch
+from yami.cli import launch
 
 
 def active_worker(peer):
