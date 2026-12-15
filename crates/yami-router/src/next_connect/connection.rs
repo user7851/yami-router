@@ -14,6 +14,10 @@ use crate::{
 
 use wire::{CancelStatus, ErrorCode};
 
+#[cfg(all(test, windows))]
+#[path = "scheduling_tests.rs"]
+mod scheduling_tests;
+
 type Small = Arc<wire::ServerFrame>;
 const MAX_OPERATIONS: usize = 64;
 

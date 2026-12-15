@@ -16,6 +16,9 @@ tonic = "0.14"
 serde_json = { version = "1", features = ["arbitrary_precision"] }
 tokio = { version = "1", features = ["test-util"] }
 
+[target.'cfg(windows)'.dev-dependencies]
+http-body = "1"
+
 [target.'cfg(any(target_os = "linux", windows))'.dependencies]
 getrandom = "0.4"
 
