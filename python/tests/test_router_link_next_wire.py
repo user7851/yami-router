@@ -23,13 +23,22 @@ class RouterLinkNextWireTests(unittest.TestCase):
             (wire.ChangeStatus, "CHANGE_STATUS", "UNSPECIFIED OK NO_CHANGE NOT_FOUND"),
             (wire.CancelStatus, "CANCEL_STATUS", "UNSPECIFIED CANCELLED NOT_ACTIVE NOT_CANCELLABLE"),
             (wire.ErrorCode, "ERROR_CODE", "UNSPECIFIED INVALID_COMMAND INVALID_JSON INVALID_ADDRESS "
-             "INVALID_MULTIPART CANCELLED TRANSFER_TIMEOUT FRAME_TOO_LARGE RESOURCE_EXHAUSTED INTERNAL"),
+             "INVALID_MULTIPART CANCELLED TRANSFER_TIMEOUT FRAME_TOO_LARGE RESOURCE_EXHAUSTED INTERNAL "
+             "PERMISSION_DENIED"),
+            (wire.Phase, "PHASE", "UNSPECIFIED CONNECTED ACTIVE DISCONNECTED"),
+            (wire.CallOutcome, "CALL_OUTCOME", "UNSPECIFIED SUCCEEDED FAILED UNAVAILABLE AMBIGUOUS UNKNOWN "
+             "RESOURCE_EXHAUSTED"),
+            (wire.CallReason, "CALL_REASON", "NONE NO_EXECUTOR MULTIPLE_EXECUTORS TARGET_QUEUE_CLOSED DEADLINE "
+             "TARGET_DISCONNECTED PENDING_CAPACITY"),
         ):
             self.assertEqual(enum.items(), [(f"{prefix}_{name}", i) for i, name in enumerate(names.split())])
 
     def test_frames_match_shared_golden_bytes(self):
         client, server = wire.ClientFrame, wire.ServerFrame
         edits = b'{"edits":[]}'
+        caller = wire.PeerRef(participant="a", generation=128)
+        executor = wire.PeerRef(participant="b", generation=129)
+        operation = "example.echo"
         frames = {
             "hello": client(hello=wire.Hello(participant="a", token="t")),
             "ready": server(ready=wire.Ready()),
@@ -52,6 +61,34 @@ class RouterLinkNextWireTests(unittest.TestCase):
             "read": client(request_id=131, state_read=wire.StateRead(json=b'{"addresses":[true]}')),
             "write_inline": client(request_id=132, state_write=wire.StateWrite(json=edits)),
             "delete": client(request_id=133, state_delete=wire.StateDelete(json=edits)),
+            "ready_peers": server(ready=wire.Ready(generation=128, peers=[
+                wire.Presence(peer=caller, phase=wire.PHASE_CONNECTED),
+                wire.Presence(peer=executor, phase=wire.PHASE_ACTIVE, operations=[operation]),
+            ])),
+            "delivery_generation": server(delivery=wire.Delivery(sender="a", json=b"true", sender_generation=128)),
+            "activate": client(request_id=134, activate=wire.Activate(operations=[operation])),
+            "activate_empty": client(request_id=134, activate=wire.Activate()),
+            "call_targeted": client(request_id=135, call=wire.Call(
+                operation=operation, json=b"{}", timeout_ms=1000, target=executor,
+            )),
+            "call_untargeted": client(request_id=135, call=wire.Call(operation=operation, json=b"{}", timeout_ms=1000)),
+            "invoke": server(invoke=wire.Invoke(
+                invocation_id=256, caller=caller, operation=operation, json=b"{}", timeout_ms=1000,
+            )),
+            "complete": client(request_id=2, complete=wire.Complete(invocation_id=256, succeeded=True, json=b"null")),
+            "call_succeeded": server(request_id=135, call_result=wire.CallResult(
+                outcome=wire.CALL_OUTCOME_SUCCEEDED, json=b"null", executor=executor,
+            )),
+            "peer_disconnected": server(peer_changed=wire.Presence(peer=executor, phase=wire.PHASE_DISCONNECTED)),
+            "call_unknown": server(request_id=135, call_result=wire.CallResult(
+                outcome=wire.CALL_OUTCOME_UNKNOWN, reason=wire.CALL_REASON_TARGET_DISCONNECTED, executor=executor,
+            )),
+            "call_unavailable": server(request_id=135, call_result=wire.CallResult(
+                outcome=wire.CALL_OUTCOME_UNAVAILABLE, reason=wire.CALL_REASON_NO_EXECUTOR,
+            )),
+            "permission_denied": server(request_id=135, request_error=wire.RequestError(
+                code=wire.ERROR_CODE_PERMISSION_DENIED,
+            )),
         }
         golden = dict(line.split() for line in GOLDEN.read_text(encoding="ascii").splitlines())
         self.assertEqual(frames.keys(), golden.keys())
@@ -80,3 +117,6 @@ class RouterLinkNextWireTests(unittest.TestCase):
         data = b'"' + b"a" * (MAX_FRAME - 14) + b'"'
         self.assert_encoded_size(wire.ClientFrame(request_id=1, publish=wire.Publish(json=data)), MAX_FRAME)
         self.assert_encoded_size(wire.ServerFrame(delivery=wire.Delivery(sender="module", json=data)), MAX_FRAME + 6)
+        self.assert_encoded_size(wire.ServerFrame(delivery=wire.Delivery(
+            sender="module", json=data, sender_generation=128,
+        )), MAX_FRAME + 9)

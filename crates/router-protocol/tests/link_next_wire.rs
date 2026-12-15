@@ -1,7 +1,8 @@
 use prost::Message;
 use router_protocol::link_next::{
-    Cancel, CancelAck, CancelStatus, ChangeAck, ChangeStatus, Chunk, ClientFrame, Delivery,
-    ErrorCode, Hello, Publish, PublishAck, Ready, Replacement, RequestError, ServerFrame,
+    Activate, Call, CallOutcome, CallReason, CallResult, Cancel, CancelAck, CancelStatus,
+    ChangeAck, ChangeStatus, Chunk, ClientFrame, Complete, Delivery, ErrorCode, Hello, Invoke,
+    PeerRef, Phase, Presence, Publish, PublishAck, Ready, Replacement, RequestError, ServerFrame,
     StateDelete, StateRead, StateWrite, SubscriptionChange, client_frame, server_frame,
     state_write, subscription_change,
 };
@@ -145,13 +146,14 @@ fn server_frames_match_shared_golden_bytes() {
     use server_frame::Body;
 
     for (name, id, body) in [
-        ("ready", 0, Body::Ready(Ready {})),
+        ("ready", 0, Body::Ready(Ready::default())),
         (
             "delivery",
             0,
             Body::Delivery(Delivery {
                 sender: "a".into(),
                 json: b"true".to_vec(),
+                sender_generation: 0,
             }),
         ),
         (
@@ -190,6 +192,148 @@ fn server_frames_match_shared_golden_bytes() {
             127,
             Body::ChangeAck(ChangeAck {
                 status: ChangeStatus::NoChange as i32,
+            }),
+        ),
+    ] {
+        assert_golden(name, server(id, body));
+    }
+}
+
+#[test]
+fn runtime_frames_match_shared_golden_bytes() {
+    use client_frame::Body as Client;
+    use server_frame::Body as Server;
+
+    let caller = PeerRef {
+        participant: "a".into(),
+        generation: 128,
+    };
+    let executor = PeerRef {
+        participant: "b".into(),
+        generation: 129,
+    };
+    let operation = "example.echo";
+    let untargeted = Call {
+        operation: operation.into(),
+        json: b"{}".to_vec(),
+        timeout_ms: 1000,
+        target: None,
+    };
+    for (name, id, body) in [
+        (
+            "activate",
+            134,
+            Client::Activate(Activate {
+                operations: vec![operation.into()],
+            }),
+        ),
+        ("activate_empty", 134, Client::Activate(Activate::default())),
+        (
+            "call_targeted",
+            135,
+            Client::Call(Call {
+                target: Some(executor.clone()),
+                ..untargeted.clone()
+            }),
+        ),
+        ("call_untargeted", 135, Client::Call(untargeted)),
+        (
+            "complete",
+            2,
+            Client::Complete(Complete {
+                invocation_id: 256,
+                succeeded: true,
+                json: b"null".to_vec(),
+            }),
+        ),
+    ] {
+        assert_golden(name, client(id, body));
+    }
+
+    for (name, id, body) in [
+        (
+            "ready_peers",
+            0,
+            Server::Ready(Ready {
+                generation: 128,
+                peers: vec![
+                    Presence {
+                        peer: Some(caller.clone()),
+                        phase: Phase::Connected as i32,
+                        operations: vec![],
+                    },
+                    Presence {
+                        peer: Some(executor.clone()),
+                        phase: Phase::Active as i32,
+                        operations: vec![operation.into()],
+                    },
+                ],
+            }),
+        ),
+        (
+            "delivery_generation",
+            0,
+            Server::Delivery(Delivery {
+                sender: "a".into(),
+                json: b"true".to_vec(),
+                sender_generation: 128,
+            }),
+        ),
+        (
+            "invoke",
+            0,
+            Server::Invoke(Invoke {
+                invocation_id: 256,
+                caller: Some(caller),
+                operation: operation.into(),
+                json: b"{}".to_vec(),
+                timeout_ms: 1000,
+            }),
+        ),
+        (
+            "call_succeeded",
+            135,
+            Server::CallResult(CallResult {
+                outcome: CallOutcome::Succeeded as i32,
+                json: b"null".to_vec(),
+                reason: CallReason::None as i32,
+                executor: Some(executor.clone()),
+            }),
+        ),
+        (
+            "peer_disconnected",
+            0,
+            Server::PeerChanged(Presence {
+                peer: Some(executor.clone()),
+                phase: Phase::Disconnected as i32,
+                operations: vec![],
+            }),
+        ),
+        (
+            "call_unknown",
+            135,
+            Server::CallResult(CallResult {
+                outcome: CallOutcome::Unknown as i32,
+                json: vec![],
+                reason: CallReason::TargetDisconnected as i32,
+                executor: Some(executor),
+            }),
+        ),
+        (
+            "call_unavailable",
+            135,
+            Server::CallResult(CallResult {
+                outcome: CallOutcome::Unavailable as i32,
+                json: vec![],
+                reason: CallReason::NoExecutor as i32,
+                executor: None,
+            }),
+        ),
+        (
+            "permission_denied",
+            135,
+            Server::RequestError(RequestError {
+                code: ErrorCode::PermissionDenied as i32,
             }),
         ),
     ] {
@@ -242,9 +386,21 @@ fn complete_envelopes_hit_both_sides_of_the_frame_limit() {
         0,
         server_frame::Body::Delivery(Delivery {
             sender: "module".into(),
-            json,
+            json: json.clone(),
+            sender_generation: 0,
         }),
     );
     assert_encoded_size(publish, MAX_FRAME);
     assert_encoded_size(delivery, MAX_FRAME + 6);
+    assert_encoded_size(
+        server(
+            0,
+            server_frame::Body::Delivery(Delivery {
+                sender: "module".into(),
+                json,
+                sender_generation: 128,
+            }),
+        ),
+        MAX_FRAME + 9,
+    );
 }

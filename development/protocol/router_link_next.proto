@@ -19,12 +19,16 @@ message ClientFrame {
     StateDelete state_delete = 7;
     Chunk upload_part = 8;
     Cancel cancel = 9;
-    // Tags 10 and up are available for future extensions.
+    Activate activate = 10;
+    Call call = 11;
+    Complete complete = 12;
+    // Tags 13 and up are available for future extensions.
   }
 }
 
 message ServerFrame {
-  // Zero for Ready and Delivery; otherwise the originating command ID.
+  // Zero for Ready, Delivery, PeerChanged, and Invoke;
+  // otherwise the originating command ID.
   uint64 request_id = 1;
   oneof body {
     Ready ready = 2;
@@ -34,7 +38,10 @@ message ServerFrame {
     ChangeAck change_ack = 6;
     CancelAck cancel_ack = 7;
     RequestError request_error = 8;
-    // Tags 9 and up are available for future extensions.
+    Presence peer_changed = 9;
+    Invoke invoke = 10;
+    CallResult call_result = 11;
+    // Tags 12 and up are available for future extensions.
   }
 }
 
@@ -43,7 +50,28 @@ message Hello {
   string token = 2;
 }
 
-message Ready {}
+message Ready {
+  uint64 generation = 1;
+  repeated Presence peers = 2; // Current connections, including this one.
+}
+
+message PeerRef {
+  string participant = 1;
+  uint64 generation = 2; // Positive and scoped to a router instance.
+}
+
+message Presence {
+  PeerRef peer = 1;
+  Phase phase = 2;
+  repeated string operations = 3; // Only for ACTIVE connections.
+}
+
+enum Phase {
+  PHASE_UNSPECIFIED = 0;
+  PHASE_CONNECTED = 1;
+  PHASE_ACTIVE = 2;
+  PHASE_DISCONNECTED = 3;
+}
 
 // JSON documents and addresses use UTF-8 bytes.
 message Publish {
@@ -53,6 +81,7 @@ message Publish {
 message Delivery {
   string sender = 1;
   bytes json = 2;
+  uint64 sender_generation = 3;
 }
 
 message PublishAck {
@@ -100,6 +129,58 @@ message Cancel {
   uint64 target_id = 1;
 }
 
+message Activate {
+  repeated string operations = 1; // May be empty.
+}
+
+message Call {
+  string operation = 1;
+  bytes json = 2;
+  uint32 timeout_ms = 3;
+  PeerRef target = 4; // Absent for selection by operation alone.
+}
+
+message Complete {
+  uint64 invocation_id = 1; // From Invoke, separate from the command request_id.
+  bool succeeded = 2;
+  bytes json = 3;
+}
+
+message Invoke {
+  uint64 invocation_id = 1;
+  PeerRef caller = 2;
+  string operation = 3;
+  bytes json = 4;
+  uint32 timeout_ms = 5; // Requested budget starting at handoff.
+}
+
+message CallResult {
+  CallOutcome outcome = 1;
+  bytes json = 2; // A JSON document for SUCCEEDED or FAILED only.
+  CallReason reason = 3;
+  PeerRef executor = 4; // Present for SUCCEEDED, FAILED, or UNKNOWN.
+}
+
+enum CallOutcome {
+  CALL_OUTCOME_UNSPECIFIED = 0;
+  CALL_OUTCOME_SUCCEEDED = 1;
+  CALL_OUTCOME_FAILED = 2;
+  CALL_OUTCOME_UNAVAILABLE = 3;
+  CALL_OUTCOME_AMBIGUOUS = 4;
+  CALL_OUTCOME_UNKNOWN = 5;
+  CALL_OUTCOME_RESOURCE_EXHAUSTED = 6;
+}
+
+enum CallReason {
+  CALL_REASON_NONE = 0;
+  CALL_REASON_NO_EXECUTOR = 1;
+  CALL_REASON_MULTIPLE_EXECUTORS = 2;
+  CALL_REASON_TARGET_QUEUE_CLOSED = 3;
+  CALL_REASON_DEADLINE = 4;
+  CALL_REASON_TARGET_DISCONNECTED = 5;
+  CALL_REASON_PENDING_CAPACITY = 6;
+}
+
 message ChangeAck {
   ChangeStatus status = 1;
 }
@@ -137,4 +218,5 @@ enum ErrorCode {
   ERROR_CODE_FRAME_TOO_LARGE = 7;
   ERROR_CODE_RESOURCE_EXHAUSTED = 8;
   ERROR_CODE_INTERNAL = 9;
+  ERROR_CODE_PERMISSION_DENIED = 10;
 }
