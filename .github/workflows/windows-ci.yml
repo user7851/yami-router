@@ -1,0 +1,65 @@
+name: Windows standalone profile
+
+on:
+  push:
+    branches: [main]
+  workflow_dispatch:
+
+permissions:
+  contents: read
+
+jobs:
+  standalone:
+    runs-on: windows-2025
+    timeout-minutes: 20
+    env:
+      CARGO_BUILD_JOBS: '1'
+    defaults:
+      run:
+        shell: pwsh
+    steps:
+      - uses: actions/checkout@d23441a48e516b6c34aea4fa41551a30e30af803 # v6.1.0
+        with:
+          persist-credentials: false
+      - uses: actions/setup-python@ece7cb06caefa5fff74198d8649806c4678c61a1 # v6.3.0
+        with:
+          python-version: '3.14'
+      - name: Install Python profile and test runner
+        run: |
+          $PSNativeCommandUseErrorActionPreference = $true
+          python -m pip install '.[tools]' pytest
+          # Fail if the required MCP dependency would cause the tests to skip.
+          python -c 'import mcp.shared.memory'
+      - name: Create isolated Cargo target directory
+        run: |
+          $target = Join-Path $env:RUNNER_TEMP "yami-cargo-target.$([guid]::NewGuid())"
+          "CARGO_TARGET_DIR=$target" >> $env:GITHUB_ENV
+          New-Item -ItemType Directory -Path $target | Out-Null
+      - name: Build and test standalone router
+        run: |
+          $PSNativeCommandUseErrorActionPreference = $true
+          rustup toolchain install --no-self-update
+          cargo build --locked -p yami-router
+          cargo test --locked -p yami-router
+      - name: Smoke-test router startup, shutdown, and owner exit
+        run: python python/smoke_router.py (Join-Path $env:CARGO_TARGET_DIR 'debug/yami-router.exe')
+      - name: Smoke-test router reconnect
+        run: python python/smoke_reconnect.py (Join-Path $env:CARGO_TARGET_DIR 'debug/yami-router.exe')
+      - name: Test the standalone Python profile
+        run: >-
+          python -m pytest -q
+          python/tests/test_first_turn.py
+          python/tests/test_first_turn_integration.py
+          python/tests/test_tools.py
+          python/tests/test_context.py
+          python/tests/test_router_client.py
+      - name: Remove isolated Cargo target directory
+        if: ${{ always() }}
+        run: |
+          $target = $env:CARGO_TARGET_DIR
+          if ($target -and
+              (Split-Path -Parent $target) -eq $env:RUNNER_TEMP -and
+              (Split-Path -Leaf $target) -match '^yami-cargo-target\.[0-9a-f-]{36}$' -and
+              (Test-Path -LiteralPath $target)) {
+            Remove-Item -LiteralPath $target -Recurse -Force
+          }
