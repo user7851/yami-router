@@ -400,12 +400,15 @@ async def open_peers(stack, args, roles):
     return {role: peers[key] for role, key in roles.items()}, {role: names[key] for role, key in roles.items()}
 
 
-async def prepare(peer, corpus, seed):
+async def prepare(peer, corpus, seed, rows):
     traffic = StateTraffic(peer)
     for fixture in corpus.values():
-        if seed and (await traffic.operation("write", fixture))["status"] != "ok":
-            raise BenchmarkError("fixture preparation write failed")
-        if (await traffic.operation("read", fixture, hashes=fixture.hashes[:1]))["status"] != "ok":
+        if seed:
+            rows.append(await traffic.operation("write", fixture))
+            if rows[-1]["status"] != "ok":
+                raise BenchmarkError("fixture preparation write failed")
+        rows.append(await traffic.operation("read", fixture, hashes=fixture.hashes[:1]))
+        if rows[-1]["status"] != "ok":
             raise BenchmarkError("fixture preparation readback differs from version A")
 
 
@@ -453,6 +456,7 @@ async def loaded_window(args, publication_traffic, reader, writer, fixture, slot
             group.create_task(state_window(reader, "read", fixture, deadline, rows, hashes=hashes))
         if args.load == "RWP":
             group.create_task(state_window(writer, "write", fixture, deadline, rows, revision=revision))
+    await wait_until(deadline)
     return slots * SLOT_NS
 
 
@@ -468,8 +472,10 @@ async def serial(args, reader, writer, fixture, rows, cycles, *, offset=0):
             break
 
 
-async def benchmark(args, corpus, run):
-    rows, warmup = [], []
+async def benchmark(args, corpus, run, *, preparation=None, warmup=None):
+    rows = []
+    preparation = [] if preparation is None else preparation
+    warmup = [] if warmup is None else warmup
     fixture = corpus[args.profile]
     async with AsyncExitStack() as stack:
         peers, names = await open_peers(stack, args, role_map(args.load, args.shared))
@@ -483,7 +489,7 @@ async def benchmark(args, corpus, run):
                 publications = PublicationTraffic(peers["publisher"], peers["subscriber"], names["publisher"], 1024)
                 tasks.append(asyncio.create_task(publications.receive()))
             await activate_peers(peers, names)
-            await prepare(peers.get("writer", peers.get("reader")), corpus, args.seed)
+            await prepare(peers.get("writer", peers.get("reader")), corpus, args.seed, preparation)
             state_peers = {peers[role] for role in ("reader", "writer") if role in peers}
             traces = {peer: StateTraffic(peer) for peer in state_peers}
             reader, writer = traces.get(peers.get("reader")), traces.get(peers.get("writer"))
@@ -491,6 +497,7 @@ async def benchmark(args, corpus, run):
             with memory_samples(args.router_pid, rows):
                 if args.load in LOADED:
                     await loaded_window(args, publications, reader, writer, fixture, args.warmup, 0, warmup)
+                    run["warmup_unmatched_deliveries"] = publications.unmatched
                     if publications.unmatched or any(row["status"] != "ok" for row in warmup):
                         raise BenchmarkError("publication or state error during warmup")
                     revision = 1 ^ (sum(row["op"] == "write" for row in warmup) % 2)
@@ -528,6 +535,8 @@ def parse_args():
     parser.add_argument("--package-artifact", type=Path, required=True, help="installed wheel artifact, for SHA-256")
     parser.add_argument("--corpus", type=Path, required=True)
     parser.add_argument("--output", type=Path, required=True, help="new JSONL file; never overwrites")
+    parser.add_argument("--setup-output", type=Path,
+                        help="new JSONL file for preparation and warmup evidence, including failed runs")
     parser.add_argument("--load", choices=(*LOADED, "R0", "scalar"), required=True)
     parser.add_argument("--profile", choices=PROFILES, required=True, help="use S as the P0 label")
     parser.add_argument("--part-bytes", type=int, required=True, help="client upload part target; match router setup")
@@ -566,7 +575,31 @@ def parse_args():
         parser.error("count must be positive and warmup nonnegative")
     if args.output.exists():
         parser.error("output already exists")
+    if args.setup_output is not None and (args.setup_output.exists()
+                                          or args.setup_output.resolve() == args.output.resolve()):
+        parser.error("setup output must be a separate new file")
     return args
+
+
+def write_rows(output, identity, rows):
+    for row in rows:
+        output.write(json.dumps(identity | row, separators=(",", ":")) + "\n")
+
+
+def run_benchmark(args, corpus, run, identity):
+    if args.setup_output is None:
+        return asyncio.run(benchmark(args, corpus, run))
+
+    preparation, warmup = [], []
+    with args.setup_output.open("x", encoding="utf-8", newline="\n") as output:
+        try:
+            return asyncio.run(benchmark(args, corpus, run, preparation=preparation, warmup=warmup))
+        finally:
+            if "warmup_unmatched_deliveries" in run:
+                write_rows(output, identity, [{"kind": "setup", "phase": "warmup",
+                                               "unmatched_deliveries": run["warmup_unmatched_deliveries"]}])
+            for phase, rows in (("preparation", preparation), ("warmup", warmup)):
+                write_rows(output, identity | {"phase": phase}, rows)
 
 
 def main():
@@ -583,10 +616,9 @@ def main():
                "binary_sha256": file_digest(args.router_binary), "package_sha256": file_digest(args.package_artifact),
                "order_seed": args.order_seed, "shared": args.shared, "warmup": args.warmup, "count": args.count,
                "preparation": "seed" if args.seed else "verify_prepared"}
-        rows = asyncio.run(benchmark(args, corpus, run))
+        rows = run_benchmark(args, corpus, run, identity)
         with args.output.open("x", encoding="utf-8", newline="\n") as output:
-            for row in rows:
-                output.write(json.dumps(identity | row, separators=(",", ":")) + "\n")
+            write_rows(output, identity, rows)
     except BenchmarkError as error:
         print(f"benchmark failed: {error}", file=sys.stderr)
         return 1
