@@ -2,6 +2,7 @@
 
 import argparse
 import asyncio
+from functools import partial
 import json
 
 from .client import Peer, encode
@@ -13,6 +14,8 @@ from .tools import CATALOG, INVOKE
 _HISTORY_TURNS = 4
 # Leave room for the manager's single-row history envelope and session key.
 _TURN_TEXT_JSON = 59 * 1024
+CALL_TIMEOUT_MS = 1000
+CALL_WAIT_SECONDS = 1.5
 
 
 def catalog_names(variable):
@@ -47,27 +50,40 @@ async def publish(peer, kind, value):
 
 async def call_once(peer, operation, request):
     try:
-        async with asyncio.timeout(1.5):
-            reply = await peer.call(operation, request, timeout_ms=1000)
+        async with asyncio.timeout(CALL_WAIT_SECONDS):
+            reply = await peer.call(operation, request, timeout_ms=CALL_TIMEOUT_MS)
     except TimeoutError:
         return "unknown", {}
     if reply.outcome != "succeeded":
         return reply.outcome, {}
-    value = json.loads(reply.json) if reply.json else None
+    return decode_reply(reply.json)
+
+
+def decode_reply(payload):
+    value = json.loads(payload) if payload else None
     return ("succeeded", value) if isinstance(value, dict) else ("failed", {})
 
 
 async def run_turn(peer, request, catalog, session_id):
+    async def invoke_demo_tool(tool, arguments):
+        if tool not in catalog:
+            return "unavailable", {}
+        return await call_once(peer, INVOKE, {"name": tool, "arguments": arguments})
+
+    await emit_turn(request, session_id, partial(publish, peer), partial(call_once, peer), invoke_demo_tool)
+
+
+async def emit_turn(request, session_id, send, call_context, invoke_demo_tool):
     messages = list(response(request))
     if not messages:
         return
     if messages[0][0] == ERROR:
-        await publish(peer, *messages[0])
+        await send(*messages[0])
         return
     turn_id, text = request["turn_id"], request["text"]
     done = messages[-1][1]
     if session_id is not None:
-        _, value = await call_once(peer, LOAD, {"session_id": session_id})
+        _, value = await call_context(LOAD, {"session_id": session_id})
         turns = value.get("turns")
         # For the deterministic stub, use only the size of its recent history window.
         done["history_used"] = min(len(turns), _HISTORY_TURNS) if isinstance(turns, list) else 0
@@ -75,8 +91,8 @@ async def run_turn(peer, request, catalog, session_id):
     tool = request.get("tool")
     if tool is not None:
         outcome = "unavailable"
-        if tool == DEMO_TOOL and tool in catalog:
-            outcome, value = await call_once(peer, INVOKE, {"name": tool, "arguments": {"text": text}})
+        if tool == DEMO_TOOL:
+            outcome, value = await invoke_demo_tool(tool, {"text": text})
             if outcome == "succeeded":
                 result = value.get("text")
                 prefix = "Uppercase: "
@@ -88,13 +104,13 @@ async def run_turn(peer, request, catalog, session_id):
         done["tool_outcome"] = outcome
 
     for kind, value in messages[:-1]:
-        await publish(peer, kind, value)
+        await send(kind, value)
     if session_id is not None:
         output = "".join(value["text"] for _, value in messages[:-1])
         record = {"session_id": session_id, "turn_id": turn_id, "input": text, "output": output}
-        outcome, _ = await call_once(peer, APPEND, record)
+        outcome, _ = await call_context(APPEND, record)
         done["history_saved"] = outcome == "succeeded"
-    await publish(peer, DONE, done)
+    await send(DONE, done)
 
 
 async def serve(peer, *, tools_owner=None, session_id=None):
@@ -127,11 +143,15 @@ async def main(*, tools_owner=None, session_id=None):
         await serve(peer, tools_owner=tools_owner, session_id=session_id)
 
 
-if __name__ == "__main__":
-    parser = argparse.ArgumentParser(description=__doc__)
+def model_args(description):
+    parser = argparse.ArgumentParser(description=description)
     parser.add_argument("--tools-owner", help="participant that provides the local demo catalog")
     parser.add_argument("--session-id", help="fixed history key; omit to disable history")
     args = parser.parse_args()
     if args.session_id is not None and (not args.session_id or len(encode(args.session_id)) > 256):
         parser.error("--session-id must be nonempty and fit in 256 JSON bytes")
-    asyncio.run(main(tools_owner=args.tools_owner, session_id=args.session_id))
+    return vars(args)
+
+
+if __name__ == "__main__":
+    asyncio.run(main(**model_args(__doc__)))
