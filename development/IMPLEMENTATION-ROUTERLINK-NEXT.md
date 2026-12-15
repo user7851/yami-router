@@ -17,6 +17,8 @@ The first complete live transfer series passed [10 of 12 cases on Linux](IMPLEME
 
 After the StateWrite fast path, stock runs on the same source revision (`e24fe72`) still missed the delivery budget in all four checked RWP/L cases per platform ([Windows](IMPLEMENTATION-NEXT-BENCH-RWP-WINDOWS-E24FE72.md), [Linux](IMPLEMENTATION-NEXT-BENCH-LINUX-STOCK-E24FE72.md)). The Windows 1 MiB separate run also timed out; every Linux RWP/L run exceeded the router RSS budget. The [offline StateRead Unicode shortcut](IMPLEMENTATION-NEXT-STATE-READ-UNICODE-PROOF-E4B5DF8.md) preserved validation behavior but was not adopted: it increased event-loop delay in the control and slowed fallback.
 
+The [StateRead part-buffer prototype](IMPLEMENTATION-NEXT-READ-RESULTPART-LINUX-131.md) stays outside the release candidate. A [matched-work diagnostic](IMPLEMENTATION-NEXT-READ-RESULTPART-FOLLOWUP-D21FCB4.md) confirmed a smaller encode buffer and earlier release of sent parts, but router RSS still exceeded the budget and the stock saturation run did not establish a benefit.
+
 ## First implementation wave
 
 - [Wire contract proposal](IMPLEMENTATION-NEXT-WIRE.md): settle message and transfer behavior before changing the IDL.
