@@ -4,10 +4,11 @@ Install this repository with `python -m pip install .` on Python 3.11 or newer. 
 
 - [Module integration guide](../MODULE-GUIDE.md) — example module and application launcher, permissions, and message semantics.
 - [RouterLink v1](../development/protocol/router_link.proto) — the wire contract used by `yami.client`.
+- [RouterLink Next (v2)](../development/protocol/router_link_next.proto) — parallel message bindings in `yami.router_link_next_pb2`.
 
-Regenerate the Python messages after changing `router_link.proto`. From the repository root in a development environment:
+Regenerate the Python messages after editing either schema. From the repository root in a development environment:
 
 ```sh
 python -m pip install grpcio-tools==1.81.1
-python -m grpc_tools.protoc -I development/protocol --python_out=python/yami development/protocol/router_link.proto
+python -m grpc_tools.protoc -I development/protocol --python_out=python/yami development/protocol/router_link.proto development/protocol/router_link_next.proto
 ```

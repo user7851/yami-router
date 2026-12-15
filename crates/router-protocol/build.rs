@@ -1,6 +1,7 @@
 fn main() -> Result<(), Box<dyn std::error::Error>> {
     println!("cargo:rerun-if-changed=../../development/protocol/router_module.proto");
     println!("cargo:rerun-if-changed=../../development/protocol/router_link.proto");
+    println!("cargo:rerun-if-changed=../../development/protocol/router_link_next.proto");
     let protoc = protoc_bin_vendored::protoc_bin_path()?;
     let mut prost = prost_build::Config::new();
     prost.protoc_executable(&protoc);
@@ -21,7 +22,10 @@ fn main() -> Result<(), Box<dyn std::error::Error>> {
         .build_transport(false)
         .compile_with_config(
             link,
-            &["../../development/protocol/router_link.proto"],
+            &[
+                "../../development/protocol/router_link.proto",
+                "../../development/protocol/router_link_next.proto",
+            ],
             &["../../development/protocol"],
         )?;
 

@@ -8,6 +8,10 @@ pub mod link {
     tonic::include_proto!("yami.router.v1");
 }
 
+pub mod link_next {
+    tonic::include_proto!("yami.router.v2");
+}
+
 #[cfg(test)]
 mod tests {
     use prost::Message;
