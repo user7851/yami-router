@@ -9,7 +9,7 @@ const MAX_OPERATIONS: usize = 32;
 /// Use the policy attached to the authenticated participant. Deserialization
 /// always constructs a managed policy; only bootstrap can assign `owner()`.
 #[derive(Clone, Debug)]
-pub(super) struct Access(Option<Rules>);
+pub struct Access(Option<Rules>);
 
 #[derive(Clone, Debug, Default, Deserialize)]
 #[serde(default, deny_unknown_fields)]
@@ -64,6 +64,10 @@ pub(super) enum AdmissionError {
 }
 
 impl Access {
+    pub(super) fn is_managed(&self) -> bool {
+        self.0.is_some()
+    }
+
     pub(super) fn owner() -> Self {
         Self(None)
     }

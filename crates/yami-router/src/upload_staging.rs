@@ -89,6 +89,7 @@ impl UploadStaging {
     }
 
     /// Release incomplete or complete staging. Disconnect can simply drop the upload.
+    #[cfg(test)]
     pub(super) fn cancel(&mut self) {
         self.staging = None;
     }

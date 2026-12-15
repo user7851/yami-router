@@ -76,6 +76,7 @@ pub(super) enum ChangeError {
     Document(CommandError),
 }
 
+#[cfg(test)]
 #[derive(Debug)]
 pub(super) struct Publication<'a> {
     pub(super) json: &'a [u8],
@@ -159,6 +160,7 @@ impl Routing {
             .is_some_and(|(name, _)| Arc::ptr_eq(name, &session.0))
     }
 
+    #[cfg(test)]
     pub(super) fn change(
         &mut self,
         session: &Session,
@@ -219,6 +221,7 @@ impl Routing {
         })
     }
 
+    #[cfg(test)]
     pub(super) fn route<'a>(&self, json: &'a [u8]) -> Result<Publication<'a>, CommandError> {
         let document = decode_json(json)?;
         Ok(Publication {

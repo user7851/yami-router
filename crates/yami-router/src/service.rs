@@ -6,11 +6,10 @@ use std::{
     time::Duration,
 };
 
-use router_protocol::link::router_link_server::RouterLinkServer;
 use serde::Deserialize;
 use serde_json::json;
 use tokio::{process::Command, sync::watch, task::JoinSet};
-use yami_router::{Access, Journal, MAX_FRAME, Router};
+use yami_router::{Journal, NextAccess, NextRouter};
 
 use crate::{listener, platform};
 
@@ -33,7 +32,7 @@ struct Module {
     #[serde(default)]
     restart_limit: u32,
     #[serde(default)]
-    access: Access,
+    access: NextAccess,
 }
 
 fn token() -> io::Result<String> {
@@ -67,14 +66,13 @@ pub fn run() -> Result<(), Box<dyn std::error::Error>> {
 async fn serve(config: Bootstrap) -> Result<(), Box<dyn std::error::Error>> {
     let shutdown_requested = platform::shutdown_requested()?;
     tokio::pin!(shutdown_requested);
+    let access = config
+        .modules
+        .iter()
+        .map(|(id, module)| (id.clone(), module.access.clone()))
+        .collect();
+    let router = NextRouter::bootstrap(config.owner, config.token, access)?;
     let journal = Journal::open(&config.journal)?;
-    let mut tokens = BTreeMap::from([(config.owner.clone(), config.token)]);
-    let mut access = BTreeMap::from([(config.owner.clone(), Access::all())]);
-    for (id, module) in &config.modules {
-        tokens.insert(id.clone(), token()?);
-        access.insert(id.clone(), module.access.clone());
-    }
-    let router = Router::new(config.owner, tokens.clone(), access, journal.clone())?;
     #[cfg(target_os = "linux")]
     let (incoming, _socket) = listener::bind(&config.socket)?;
     #[cfg(target_os = "linux")]
@@ -97,10 +95,9 @@ async fn serve(config: Bootstrap) -> Result<(), Box<dyn std::error::Error>> {
     let mut supervisors = JoinSet::new();
     for (id, module) in config.modules {
         supervisors.spawn(supervise(
-            id.clone(),
+            id,
             module,
             endpoint.clone(),
-            tokens.remove(&id).unwrap(),
             router.clone(),
             journal.clone(),
             shutdown.clone(),
@@ -108,22 +105,13 @@ async fn serve(config: Bootstrap) -> Result<(), Box<dyn std::error::Error>> {
     }
     let mut server = Box::pin(
         tonic::transport::Server::builder()
-            .add_service(
-                RouterLinkServer::new(router.clone())
-                    .max_decoding_message_size(MAX_FRAME)
-                    .max_encoding_message_size(MAX_FRAME),
-            )
+            .add_service(router.clone().service())
             .serve_with_incoming(incoming),
     );
-    let mut deadlines = tokio::time::interval(Duration::from_millis(25));
-    deadlines.set_missed_tick_behavior(tokio::time::MissedTickBehavior::Skip);
-    let result = loop {
-        tokio::select! {
-            biased;
-            _ = &mut shutdown_requested => break Ok(()),
-            result = &mut server => break result,
-            _ = deadlines.tick() => router.expire_calls(),
-        }
+    let result = tokio::select! {
+        biased;
+        _ = &mut shutdown_requested => Ok(()),
+        result = &mut server => result,
     };
     router.shutdown();
     drop(server);
@@ -145,8 +133,7 @@ async fn supervise(
     id: String,
     module: Module,
     endpoint: std::ffi::OsString,
-    mut credential: String,
-    router: Router,
+    router: NextRouter,
     journal: Journal,
     mut stop: watch::Receiver<bool>,
 ) {
@@ -154,6 +141,13 @@ async fn supervise(
         if *stop.borrow() {
             return;
         }
+        let credential = match token() {
+            Ok(credential) => credential,
+            Err(_) => {
+                journal.record("error", "module.credentials", json!({"id": id}));
+                return;
+            }
+        };
         let mut command = Command::new(&module.command[0]);
         command
             .args(&module.command[1..])
@@ -183,6 +177,7 @@ async fn supervise(
                         false
                     }
                     status = child.wait() => {
+                        router.revoke_module(&id);
                         let failed = status.as_ref().map_or(true, |status| !status.success());
                         journal.record(if failed { "error" } else { "ok" }, "module.exit",
                             json!({"id": id, "attempt": attempt, "code": status.ok().and_then(|s| s.code())}));
@@ -199,7 +194,6 @@ async fn supervise(
                 true
             }
         };
-        router.revoke(&id);
         if !failed || *stop.borrow() {
             return;
         }
@@ -219,13 +213,6 @@ async fn supervise(
         tokio::select! {
             _ = stop.changed() => return,
             _ = tokio::time::sleep(Duration::from_millis(250)) => {}
-        }
-        match token() {
-            Ok(next) => credential = next,
-            Err(_) => {
-                journal.record("error", "module.credentials", json!({"id": id}));
-                return;
-            }
         }
     }
 }

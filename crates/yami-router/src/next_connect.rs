@@ -1,6 +1,7 @@
 use std::{
     collections::BTreeMap,
     future::Future,
+    io,
     pin::Pin,
     sync::{Arc, Mutex},
     task::{Context, Poll},
@@ -25,22 +26,26 @@ use super::{
 
 mod connection;
 mod runtime;
+#[cfg(all(test, any(unix, windows)))]
 mod tests;
 
 const FRAME_LIMIT: usize = 8 * 1024 * 1024;
 const SMALL_QUEUE: usize = 64;
+const DEFAULT_PART_BYTES: usize = 64 * 1024;
+const TRANSFER_IDLE: Duration = Duration::from_secs(30);
 
 type Outbound = Result<wire::ServerFrame, Status>;
 type Stop = watch::Sender<Option<Status>>;
 
 #[derive(Clone)]
-struct NextRouter {
+pub struct NextRouter {
     owner: Arc<Mutex<Owner>>,
     part_bytes: usize,
     idle: Duration,
 }
 
 struct Owner {
+    stop: watch::Sender<bool>,
     credentials: BTreeMap<String, String>,
     generation: u64,
     peers: BTreeMap<String, Peer>,
@@ -82,6 +87,31 @@ impl StateVersion {
 }
 
 impl NextRouter {
+    pub fn bootstrap(
+        owner: String,
+        token: String,
+        mut modules: BTreeMap<String, Access>,
+    ) -> io::Result<Self> {
+        let credentials = BTreeMap::from([(owner.clone(), token)]);
+        if modules.len() >= 64
+            || modules.contains_key(&owner)
+            || !modules.keys().all(|id| super::valid_name(id))
+            || !super::valid_credentials(&credentials)
+        {
+            return Err(io::Error::new(
+                io::ErrorKind::InvalidInput,
+                "invalid participant configuration",
+            ));
+        }
+        modules.insert(owner, Access::owner());
+        Ok(Self::new(
+            credentials,
+            modules,
+            DEFAULT_PART_BYTES,
+            TRANSFER_IDLE,
+        ))
+    }
+
     fn new(
         credentials: BTreeMap<String, String>,
         access: BTreeMap<String, Access>,
@@ -92,6 +122,7 @@ impl NextRouter {
         assert!(super::valid_credentials(&credentials));
         Self {
             owner: Arc::new(Mutex::new(Owner {
+                stop: watch::Sender::new(false),
                 credentials,
                 generation: 0,
                 peers: BTreeMap::new(),
@@ -108,10 +139,82 @@ impl NextRouter {
         }
     }
 
-    fn service(self) -> wire::router_link_server::RouterLinkServer<Self> {
+    pub fn service(self) -> wire::router_link_server::RouterLinkServer<Self> {
         wire::router_link_server::RouterLinkServer::new(self)
             .max_decoding_message_size(FRAME_LIMIT)
             .max_encoding_message_size(FRAME_LIMIT)
+    }
+
+    pub fn subscribe_stop(&self) -> watch::Receiver<bool> {
+        self.owner.lock().unwrap().stop.subscribe()
+    }
+
+    pub fn launch_module<T>(
+        &self,
+        participant: &str,
+        token: String,
+        spawn: impl FnOnce() -> io::Result<T>,
+    ) -> Option<io::Result<T>> {
+        // Admission, spawn/credential installation and shutdown share this lock.
+        let mut owner = self.owner.lock().unwrap();
+        if *owner.stop.borrow() {
+            return None;
+        }
+        if !owner
+            .access
+            .get(participant)
+            .is_some_and(Access::is_managed)
+            || owner.credentials.contains_key(participant)
+            || !(32..=128).contains(&token.len())
+            || owner.credentials.values().any(|current| current == &token)
+        {
+            return Some(Err(io::Error::new(
+                io::ErrorKind::InvalidInput,
+                "invalid module credentials",
+            )));
+        }
+        let result = spawn();
+        if result.is_ok() {
+            owner.credentials.insert(participant.into(), token);
+        }
+        Some(result)
+    }
+
+    pub fn revoke_module(&self, participant: &str) {
+        let mut owner = self.owner.lock().unwrap();
+        if !owner
+            .access
+            .get(participant)
+            .is_some_and(Access::is_managed)
+        {
+            return;
+        }
+        owner.credentials.remove(participant);
+        if let Some(peer) = owner.peers.get(participant) {
+            let session = peer.session.clone();
+            peer.stop
+                .send_replace(Some(Status::unauthenticated("module credentials revoked")));
+            owner.disconnect(&session);
+        }
+    }
+
+    pub fn shutdown(&self) {
+        let mut owner = self.owner.lock().unwrap();
+        owner.stop.send_replace(true);
+        owner.credentials.clear();
+        owner.calls.clear();
+        let sessions: Vec<_> = owner
+            .peers
+            .values()
+            .map(|peer| {
+                peer.stop
+                    .send_replace(Some(Status::unavailable("router shutting down")));
+                peer.session.clone()
+            })
+            .collect();
+        for session in sessions {
+            owner.remove(&session);
+        }
     }
 }
 
@@ -231,7 +334,7 @@ fn frame(id: u64, body: Body) -> wire::ServerFrame {
 
 /// Fatal shutdown takes priority over a buffered outbound frame. Ordinary EOF
 /// closes the producer; dropping the response also wakes the connection driver.
-struct Responses {
+pub struct Responses {
     out: mpsc::Receiver<Outbound>,
     stop: Option<Pin<Box<dyn Future<Output = Option<Status>> + Send>>>,
     ended: bool,

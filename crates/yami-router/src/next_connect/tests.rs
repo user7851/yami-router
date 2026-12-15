@@ -42,6 +42,20 @@ impl Listener {
         idle: Duration,
         access: BTreeMap<String, Access>,
     ) -> Self {
+        Self::serve(NextRouter::new(
+            BTreeMap::from([
+                ("observer".into(), TOKEN.into()),
+                ("publisher".into(), format!("{TOKEN}1")),
+                ("worker".into(), format!("{TOKEN}2")),
+            ]),
+            access,
+            part_bytes,
+            idle,
+        ))
+        .await
+    }
+
+    async fn serve(router: NextRouter) -> Self {
         #[cfg(windows)]
         let (incoming, endpoint) = {
             let (incoming, address) = crate::listener::bind().await.unwrap();
@@ -60,16 +74,6 @@ impl Listener {
             let (incoming, socket) = crate::listener::bind(&socket).unwrap();
             (incoming, endpoint, socket)
         };
-        let router = NextRouter::new(
-            BTreeMap::from([
-                ("observer".into(), TOKEN.into()),
-                ("publisher".into(), format!("{TOKEN}1")),
-                ("worker".into(), format!("{TOKEN}2")),
-            ]),
-            access,
-            part_bytes,
-            idle,
-        );
         let (shutdown, stop) = oneshot::channel();
         let task = tokio::spawn(async move {
             tonic::transport::Server::builder()
@@ -102,12 +106,16 @@ impl Listener {
     }
 
     async fn connect(&self, name: &str) -> Result<(Client, wire::Ready), Status> {
-        let (tx, rx) = mpsc::channel(16);
         let token = match name {
             "publisher" => format!("{TOKEN}1"),
             "worker" => format!("{TOKEN}2"),
             _ => TOKEN.into(),
         };
+        self.connect_as(name, token).await
+    }
+
+    async fn connect_as(&self, name: &str, token: String) -> Result<(Client, wire::Ready), Status> {
+        let (tx, rx) = mpsc::channel(16);
         tx.send(request(
             0,
             Input::Hello(wire::Hello {
@@ -139,6 +147,107 @@ impl Listener {
         }));
         Ok((Client { tx, stream }, ready))
     }
+}
+
+#[tokio::test]
+async fn bootstrap_revokes_the_live_attempt_before_reusing_the_name() {
+    use tonic::Code;
+    use wire::{CallOutcome, CallReason, ChangeStatus, Phase};
+
+    let router = NextRouter::bootstrap(
+        "owner".into(),
+        TOKEN.into(),
+        BTreeMap::from([(
+            "worker".into(),
+            serde_json::from_value(json!({
+                "provide": ["example.echo"],
+            }))
+            .unwrap(),
+        )]),
+    )
+    .unwrap();
+    let listener = Listener::serve(router.clone()).await;
+    let (mut owner, _) = listener.connect("owner").await.unwrap();
+    let old = format!("{TOKEN}2");
+    assert!(
+        router
+            .launch_module("worker", old.clone(), || Err::<(), _>(io::Error::other(
+                "spawn failed"
+            )))
+            .unwrap()
+            .is_err()
+    );
+    assert!(
+        matches!(listener.connect("worker").await, Err(e) if e.code() == Code::Unauthenticated)
+    );
+    router
+        .launch_module("worker", old.clone(), || Ok(()))
+        .unwrap()
+        .unwrap();
+    let (mut worker, ready) = listener.connect("worker").await.unwrap();
+    owner
+        .presence("worker", ready.generation, Phase::Connected)
+        .await;
+    worker.send(1, activate(&["example.echo"])).await;
+    assert_eq!(worker.recv().await, (1, change_ack(ChangeStatus::Ok)));
+    worker
+        .presence("worker", ready.generation, Phase::Active)
+        .await;
+    owner
+        .presence("worker", ready.generation, Phase::Active)
+        .await;
+    let target = peer_ref("worker", ready.generation);
+    owner.send(1, call(Some(target.clone()), 30_000)).await;
+    worker.invoke().await;
+
+    router.revoke_module("worker");
+    owner
+        .presence("worker", ready.generation, Phase::Disconnected)
+        .await;
+    owner
+        .terminal(
+            1,
+            CallOutcome::Unknown,
+            CallReason::TargetDisconnected,
+            Some(target),
+        )
+        .await;
+    assert!(
+        matches!(timeout(WAIT, worker.stream.message()).await.unwrap(), Err(e) if e.code() == Code::Unauthenticated)
+    );
+    let fresh = format!("{TOKEN}3");
+    router
+        .launch_module("worker", fresh.clone(), || Ok(()))
+        .unwrap()
+        .unwrap();
+    assert!(
+        matches!(listener.connect_as("worker", old).await, Err(e) if e.code() == Code::Unauthenticated)
+    );
+    let (mut replacement, next) = listener.connect_as("worker", fresh).await.unwrap();
+    assert!(next.generation > ready.generation);
+    owner
+        .presence("worker", next.generation, Phase::Connected)
+        .await;
+    replacement.send(1, activate(&["other.operation"])).await;
+    assert_eq!(
+        replacement.recv().await,
+        (1, error(ErrorCode::PermissionDenied))
+    );
+
+    let mut stopped = router.subscribe_stop();
+    router.shutdown();
+    stopped.changed().await.unwrap();
+    assert!(
+        router
+            .launch_module::<()>("worker", format!("{TOKEN}4"), || panic!(
+                "spawn after shutdown"
+            ))
+            .is_none()
+    );
+    assert!(
+        matches!(timeout(WAIT, owner.stream.message()).await.unwrap(), Err(e) if e.code() == Code::Unavailable)
+    );
+    assert!(matches!(listener.connect("owner").await, Err(e) if e.code() == Code::Unauthenticated));
 }
 
 impl Drop for Listener {

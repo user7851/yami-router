@@ -18,23 +18,19 @@ use tokio::time::Instant;
 use tokio_stream::Stream;
 use tonic::{Request, Response, Status, Streaming};
 
-// Next runs on its own RPC test listener until the coordinated cutover.
 #[cfg(all(test, any(unix, windows)))]
 mod listener;
-#[cfg(test)]
 mod next_access;
-#[cfg(all(test, any(unix, windows)))]
 mod next_connect;
-#[cfg(test)]
 mod next_routing;
-#[cfg(test)]
 mod shared_state;
-#[cfg(test)]
 mod state_codec;
 #[cfg(test)]
 mod tests;
-#[cfg(test)]
 mod upload_staging;
+
+pub use next_access::Access as NextAccess;
+pub use next_connect::NextRouter;
 
 pub const MAX_FRAME: usize = 1024 * 1024;
 const MAX_VALUE: usize = 64 * 1024;
