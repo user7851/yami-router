@@ -53,6 +53,8 @@ jobs:
           python/tests/test_tools.py
           python/tests/test_context.py
           python/tests/test_router_client.py
+      - name: Smoke-test minimal and full first-turn profiles
+        run: python python/smoke_first_turn.py (Join-Path $env:CARGO_TARGET_DIR 'debug/yami-router.exe')
       - name: Remove isolated Cargo target directory
         if: ${{ always() }}
         run: |

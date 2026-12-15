@@ -2,6 +2,9 @@ import asyncio
 from contextlib import asynccontextmanager, redirect_stdout
 import io
 import json
+import subprocess
+import sys
+from textwrap import dedent
 from types import SimpleNamespace
 import unittest
 from unittest.mock import patch
@@ -42,24 +45,20 @@ class FirstTurnTests(unittest.IsolatedAsyncioTestCase):
         @asynccontextmanager
         async def launch(router, journal, modules, *, subscriptions):
             self.assertEqual(subscriptions, ["example.*"])
-            stop()
+            client.incoming.put_nowait(None)
             yield client
 
-        def install_signal_handler(sig, callback):
-            nonlocal stop
-            stop = callback
-
-        stop = None
         loop = asyncio.get_running_loop()
         with (
             patch.object(cli, "launch", launch),
             patch.object(cli, "stdin_lines") as lines,
-            patch.object(loop, "add_signal_handler", install_signal_handler),
+            patch.object(loop, "add_signal_handler"),
             patch.object(loop, "remove_signal_handler"),
+            self.assertRaisesRegex(RuntimeError, "router disconnected"),
         ):
             async with asyncio.timeout(2):
                 await cli._run(SimpleNamespace(router=None, journal=None), {"subscriptions": ["example.*"]})
-            lines.assert_not_called()
+        lines.assert_not_called()
 
     async def test_two_turns_in_each_connection_order(self):
         for cli_first in (True, False):
@@ -139,3 +138,34 @@ class FirstTurnTests(unittest.IsolatedAsyncioTestCase):
         demo.participant(wire.Participant(id="model", connected=False, generation=1))
         self.assertEqual(completed.result(), "model_disconnected")
         self.assertFalse(demo.ready.is_set())
+
+
+@unittest.skipUnless(sys.platform == "win32", "Windows stdin reader")
+def test_stdin_cancellation_exits_with_pipe_open():
+    script = dedent("""\
+        import asyncio
+        from contextlib import aclosing
+        from yami.first_turn_cli import stdin_lines
+
+        async def check():
+            async with aclosing(stdin_lines()) as lines:
+                async with asyncio.timeout(5):
+                    assert await anext(lines) == "первая"
+                try:
+                    async with asyncio.timeout(0.25):
+                        await anext(lines)
+                except TimeoutError:
+                    return
+                raise AssertionError("expected to be waiting for input")
+
+        asyncio.run(check())
+        """)
+    with subprocess.Popen([sys.executable, "-X", "utf8", "-c", script], stdin=subprocess.PIPE) as child:
+        try:
+            child.stdin.write("первая\r\npartial".encode("utf-8"))
+            child.stdin.flush()
+            # Keep stdin open while waiting for interpreter shutdown.
+            assert child.wait(timeout=10) == 0
+        finally:
+            if child.poll() is None:
+                child.kill()

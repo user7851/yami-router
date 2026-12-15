@@ -1,20 +1,38 @@
 """Sequential stdin turns for the opt-in CLI demo."""
 
 import asyncio
+from concurrent.futures import Future
+from contextlib import aclosing
 import json
 import os
+from queue import SimpleQueue
 import sys
+from threading import Thread
 from uuid import uuid4
 
 from .first_turn import DELTA, DEMO_TOOL, DONE, ERROR, MAX_TEXT, READY, REQUEST
 
 
 async def stdin_lines():
+    read_chunks = _windows_stdin_chunks if sys.platform == "win32" else _posix_stdin_chunks
+    encoding = sys.stdin.encoding
+    buffered = bytearray()
+    async with aclosing(read_chunks()) as chunks:
+        async for chunk in chunks:
+            buffered.extend(chunk)
+            while (end := buffered.find(b"\n")) != -1:
+                line = buffered[:end].removesuffix(b"\r")
+                del buffered[:end + 1]
+                yield line.decode(encoding, errors="replace")
+    if buffered:
+        yield buffered.decode(encoding, errors="replace")
+
+
+async def _posix_stdin_chunks():
     # Read without blocking the event loop on a terminal or pipe, and without
     # leaving a background readline running when SIGINT cancels the demo.
     fd = sys.stdin.fileno()
     loop = asyncio.get_running_loop()
-    buffered = bytearray()
     while True:
         readable = asyncio.Event()
         try:
@@ -29,14 +47,41 @@ async def stdin_lines():
                 loop.remove_reader(fd)
         chunk = os.read(fd, 4096)
         if not chunk:
-            if buffered:
-                yield buffered.decode(sys.stdin.encoding, errors="replace")
             return
-        buffered.extend(chunk)
-        while (end := buffered.find(b"\n")) != -1:
-            line = buffered[:end].removesuffix(b"\r")
-            del buffered[:end + 1]
-            yield line.decode(sys.stdin.encoding, errors="replace")
+        yield chunk
+
+
+async def _windows_stdin_chunks():
+    # The raw stream supports the Windows console's UTF-8 input and avoids
+    # leaving the buffered stdin lock held during interpreter shutdown.
+    stdin = sys.stdin.buffer.raw
+    requests = SimpleQueue()
+
+    def read_chunks():
+        while (request := requests.get()) is not None:
+            if not request.set_running_or_notify_cancel():
+                continue
+            try:
+                chunk = stdin.read(4096)
+            except Exception as error:
+                request.set_exception(error)
+                return
+            request.set_result(chunk)
+
+    # Console and redirected stdin can both block until input arrives. A
+    # daemon outside asyncio's executor lets the CLI exit during that read.
+    # Only request input when the previous turn is complete.
+    Thread(target=read_chunks, name="yami-stdin", daemon=True).start()
+    try:
+        while True:
+            request = Future()
+            requests.put(request)
+            chunk = await asyncio.wrap_future(request)
+            if not chunk:
+                return
+            yield chunk
+    finally:
+        requests.put(None)
 
 
 def show_error(reason, turn_id=None):
