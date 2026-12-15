@@ -1,4 +1,5 @@
-param([Parameter(Mandatory)] [string] $OutputDirectory, [switch] $LocalizeSeparate74, [switch] $WriterProbe)
+param([Parameter(Mandatory)] [string] $OutputDirectory, [switch] $LocalizeSeparate74, [switch] $WriterProbe,
+    [ValidateSet('forward','reverse')] [string] $DecodePair)
 $ErrorActionPreference = 'Stop'
 if (Get-CimInstance Win32_Process | Where-Object {
     $_.Name -match '^(cargo|rustc|yami-router)\.exe$' -or
@@ -11,7 +12,8 @@ function Run([string] $Program, [string[]] $Arguments) {
 }
 
 $tooling = $PSScriptRoot
-$expected = if ($WriterProbe) { '00986c1' } else { '45d8c36' }
+if ($DecodePair -and -not $WriterProbe) { throw 'DecodePair requires WriterProbe' }
+$expected = if ($DecodePair) { '18e93e4' } elseif ($WriterProbe) { '00986c1' } else { '45d8c36' }
 $commit = git rev-parse --verify "$expected^{commit}"
 if ($LASTEXITCODE -or (git rev-parse HEAD) -ne $commit) { throw "Expected exact $expected worktree" }
 if ($WriterProbe -and $LocalizeSeparate74) { throw 'Choose one diagnostic mode' }
@@ -80,6 +82,7 @@ try {
     $arguments = @('-B',"$scratch/$runnerName",'--tooling',"$source/development/tooling",
         '--router',$router,'--wheel',$wheel,'--corpus',$corpus,'--out',$out,'--historical',$historical,'--fixture',$fixture,'--commit',$commit)
     if ($LocalizeSeparate74) { $arguments += '--localize-separate-74' }
+    if ($DecodePair) { $arguments += @('--decode-pair',$DecodePair) }
     Run $python $arguments
 } finally {
     Remove-Item -LiteralPath $scratch -Recurse -Force

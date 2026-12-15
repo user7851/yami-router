@@ -11,15 +11,64 @@ from time import perf_counter_ns as now
 import run_windows_matrix as host
 
 
+def strict_decode(data):
+    from yami.client_next import _decode
+
+    started = now()
+    value = _decode(data)
+    return value, started, now()
+
+
+def warm_decoder():
+    import os
+
+    strict_decode(b"{}")
+    return os.getpid()
+
+
 def driver():
     import stock_bench as bench
 
+    arm = bench.os.getenv("GRPC_WRITER_DECODE_ARM")
     diagnostic = bench.PublicationDiagnostic(limit=32000)
     peer_type = bench.client_next.Peer
     enter = peer_type.__aenter__
     run_benchmark = bench.run_benchmark
     active = None
     previous = None
+
+    if arm:
+        from concurrent.futures import ProcessPoolExecutor
+        from contextvars import ContextVar
+
+        request_id = ContextVar("state_read_decode", default=None)
+        finish = peer_type._finish_result
+        to_thread = asyncio.to_thread
+        decode = bench.client_next._decode
+        pool = ProcessPoolExecutor(max_workers=1) if arm == "process" else None
+
+        async def finish_result(peer, request, data, call_result):
+            if request.command != "state_read":
+                return await finish(peer, request, data, call_result)
+            token = request_id.set(request.operation.request_id)
+            try:
+                return await finish(peer, request, data, call_result)
+            finally:
+                request_id.reset(token)
+
+        async def dispatch_decode(func, *args, **kwargs):
+            correlation = request_id.get()
+            if correlation is None or func is not decode:
+                return await to_thread(func, *args, **kwargs)
+            (data,) = args
+            submitted = now()
+            if pool is None:
+                value, started, finished = await to_thread(strict_decode, data)
+            else:
+                value, started, finished = await asyncio.get_running_loop().run_in_executor(pool, strict_decode, data)
+            diagnostic.record("state_read_decode", submitted, request_id=correlation, input_bytes=len(data),
+                              worker_started_ns=started, worker_finished_ns=finished, returned_ns=now())
+            return value
 
     class Stream:
         def __init__(self, peer):
@@ -89,7 +138,7 @@ def driver():
             try:
                 return run_benchmark(args, corpus, run, identity)
             finally:
-                diagnostic.write(output, {**identity, "shared": args.shared})
+                diagnostic.write(output, {**identity, "shared": args.shared, "decode_arm": arm})
 
     # Attach publication timestamps without using the separate-only diagnostic CLI,
     # and keep the normal warmup/setup and measured operation rows.
@@ -103,7 +152,20 @@ def driver():
     benchmark = bench.benchmark
     bench.benchmark = traced_benchmark
     bench.run_benchmark = traced_run
-    return bench.main()
+    if not arm:
+        return bench.main()
+    try:
+        if pool is not None:
+            worker_pid = pool.submit(warm_decoder).result(timeout=15)
+            print(f"Strict decode worker prestarted: pid={worker_pid}", flush=True)
+        peer_type._finish_result = finish_result
+        asyncio.to_thread = dispatch_decode
+        return bench.main()
+    finally:
+        asyncio.to_thread = to_thread
+        peer_type._finish_result = finish
+        if pool is not None:
+            pool.shutdown(cancel_futures=True)
 
 
 async def main(args):
@@ -118,13 +180,14 @@ async def main(args):
     assert all(fixture[key] == value for key, value in actual.items())
     plan = {cell["number"]: cell for cell in host.schedule()}
     historical = json.loads(args.historical.read_text(encoding="utf-8"))
-    cells = [plan[number] for number in (74, 112, 186)]
+    cells = [plan[number] for number in ((74,) if args.decode_pair else (74, 112, 186))]
     historical_plan = {cell["number"]: cell for cell in historical["plan"]}
     assert all(cell == historical_plan[cell["number"]] for cell in cells)
     host.store(args.out / "manifest.json", actual | {
         "source_commit": args.commit, "router_sha256": file_digest(args.router), "seed": host.SEED,
         "scored": False, "plan": cells, "platform": host.platform.platform(),
         "matrix_runner_sha256": file_digest(Path(host.__file__)),
+        "decode_pair": args.decode_pair,
     })
     tooling = Path(__file__).parent / "probe-tooling"
     tooling.mkdir()
@@ -135,6 +198,20 @@ async def main(args):
     shutil.copyfile(host.__file__, tooling / "run_windows_matrix.py")
     args.tooling = tooling
     args.preflight = False
+    if args.decode_pair:
+        import os
+
+        order = ("thread", "process") if args.decode_pair == "forward" else ("process", "thread")
+        try:
+            for arm in order:
+                os.environ["GRPC_WRITER_DECODE_ARM"] = arm
+                directory = args.out / f"074-{arm}"
+                directory.mkdir()
+                status = await host.run_cell(args, cells[0], directory)
+                print(f"{directory.name}: {status['status']}", flush=True)
+        finally:
+            os.environ.pop("GRPC_WRITER_DECODE_ARM", None)
+        return
     for cell in cells:
         directory = args.out / f"{cell['number']:03}"
         directory.mkdir()
@@ -149,4 +226,5 @@ if __name__ == "__main__":
     for name in ("tooling", "router", "wheel", "corpus", "out", "historical", "fixture"):
         parser.add_argument(f"--{name}", type=Path, required=True)
     parser.add_argument("--commit", required=True)
+    parser.add_argument("--decode-pair", choices=("forward", "reverse"))
     asyncio.run(main(parser.parse_args()))

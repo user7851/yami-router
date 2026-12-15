@@ -41,6 +41,51 @@ def callback_occupancy(writes, start, end):
     return {label: round(ns / 1e6, 2) for label, ns in totals.items()}
 
 
+def decode_budget(decodes):
+    assert all(row["at_ns"] <= row["worker_started_ns"] <= row["worker_finished_ns"]
+               <= row["returned_ns"] for row in decodes)
+    return {
+        "count": len(decodes),
+        "input_bytes": sum(row["input_bytes"] for row in decodes),
+        "submit_to_worker": quantiles([row["worker_started_ns"] - row["at_ns"] for row in decodes]),
+        "strict_decode": quantiles([row["worker_finished_ns"] - row["worker_started_ns"] for row in decodes]),
+        "worker_to_resume": quantiles([row["returned_ns"] - row["worker_finished_ns"] for row in decodes]),
+        "submit_to_resume": quantiles([row["returned_ns"] - row["at_ns"] for row in decodes]),
+    }
+
+
+def operation_budget(rows, start, end):
+    operations = [row for row in rows if row["kind"] == "op"]
+    first_error = min((row for row in operations if row["status"] != "ok"),
+                      key=lambda row: row["at_ns"] + row["elapsed_ns"], default=None)
+    result = {"statuses": {op: dict(Counter(row["status"] for row in operations if row["op"] == op))
+                           for op in sorted({row["op"] for row in operations})}}
+    for op in ("publish_ack", "publish_delivery"):
+        result[f"{op}_elapsed_ms"] = quantiles([row["elapsed_ns"] for row in operations
+                                               if row["op"] == op and row["status"] == "ok"])
+    if first_error:
+        result["first_error"] = {key: first_error[key] for key in ("op", "status", "seq", "at_ns", "elapsed_ns")
+                                 if key in first_error}
+        result["first_error"]["from_window_start_ms"] = round(
+            (first_error["at_ns"] + first_error["elapsed_ns"] - start) / 1e6, 2)
+        if first_error["op"].startswith("publish_"):
+            seq = first_error["seq"]
+            result["first_error"]["paired_status"] = next(
+                (row["status"] for row in operations if row.get("seq") == seq and row["op"] != first_error["op"]),
+                None,
+            )
+    for op in ("read", "write"):
+        successful = [row for row in operations if row["op"] == op and row["status"] == "ok"]
+        in_window = [row for row in successful if start <= row["at_ns"] + row["elapsed_ns"] < end]
+        result[op] = {
+            label: {"count": len(selected),
+                    "request_frame_bytes": sum(sum(row["request_frame_bytes"]) for row in selected),
+                    "result_frame_bytes": sum(sum(row["result_frame_bytes"]) for row in selected)}
+            for label, selected in (("nominal_window", in_window), ("including_drain", successful))
+        }
+    return result
+
+
 def analyze(directory):
     rows = [json.loads(line) for line in (directory / "writer.jsonl").read_text(encoding="utf-8").splitlines()]
     assert rows[0]["omitted"] == 0
@@ -58,6 +103,12 @@ def analyze(directory):
     successful = {row["seq"] for row in events.get("delivery_wait_finished", []) if row["status"] == "ok"}
     waiting = events.get("ack_wait_failed", []) + events.get("ack_observed", [])
     result = {"slots": len(slots), "peak_commands_at_write_return": max(row["queued"] for row in writes)}
+    if rows[0].get("decode_arm"):
+        result["decode_arm"] = rows[0]["decode_arm"]
+        result["preparation_decode_input_bytes"] = [row["input_bytes"] for row in events.get("state_read_decode", [])
+                                                    if row["at_ns"] < slots[0]["planned_ns"]]
+        result["decode_input_size_counts"] = dict(Counter(row["input_bytes"]
+                                                         for row in events.get("state_read_decode", [])))
     for sequence in (0, 1000):
         if sequence not in slots:
             continue
@@ -126,6 +177,28 @@ def analyze(directory):
                 splits.setdefault(key, []).append(value)
         phase_result["slow30_delivery_ms"] = {key: quantiles(values) for key, values in splits.items()}
         phase_result["slow30_matched"] = len(splits.get("submit_to_write", []))
+        if "decode_arm" in result:
+            path = directory / ("setup.jsonl" if sequence == 0 else "metrics.jsonl")
+            metric_rows = [json.loads(line) for line in path.read_text(encoding="utf-8").splitlines()]
+            if sequence == 0:
+                metric_rows = [row for row in metric_rows if row.get("phase") == "warmup"]
+            phase_result["operations"] = operation_budget(metric_rows, start, end)
+            phase_result["state_read_decode_ms"] = decode_budget([
+                row for row in events.get("state_read_decode", []) if start <= row["at_ns"] < end
+            ])
+            phase_result["slot_start_ns"] = start
+            initial_end = start + 10**10
+            initial_rows = [row for row in metric_rows if row["kind"] == "op"
+                            and start <= row["at_ns"] + row["elapsed_ns"] < initial_end]
+            phase_result["first_10s"] = {
+                "operations": operation_budget(initial_rows, start, initial_end),
+                "publish_writes_returned": sum(start <= row["end_ns"] < initial_end for row in published.values()),
+                "callback_occupancy_ms": callback_occupancy(writes, start, initial_end),
+            }
+            failure = phase_result["operations"].get("first_error")
+            if failure and failure["op"].startswith("publish_"):
+                cutoff = min(end, failure["at_ns"] + failure["elapsed_ns"])
+                phase_result["callback_occupancy_until_first_error_ms"] = callback_occupancy(writes, start, cutoff)
         result["warmup" if sequence == 0 else "measured"] = phase_result
     return result
 
