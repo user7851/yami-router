@@ -1,6 +1,6 @@
 # Next RouterLink contract
 
-This document describes the agreed behavior of the replacement for RouterLink v1. It is not an IDL or a description of the released binary. The [implementation plan](../IMPLEMENTATION-ROUTERLINK-NEXT.md) tracks the work; the [v1 guide](../../MODULE-GUIDE.md) remains the reference for released clients.
+This document records the original RouterLink Next design. For the candidate's implemented wire contract and limits, use the [wire reference](routerlink-next-reference.md) and [IDL](router_link_next.proto); for integration examples, use the [canonical module guide](../../MODULE-GUIDE.md). The [v0.1.1 module guide](https://github.com/user7851/yami-router/blob/8704879dee05ae6dc4df9a470da8c3212d228cb2/MODULE-GUIDE.md) remains the reference for released v1 clients.
 
 ## Shared state
 

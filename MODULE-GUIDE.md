@@ -1,228 +1,204 @@
-# RouterLink v1 module integration guide
+# RouterLink Next module guide
 
-This guide applies to the released protocol. For the planned replacement, see the [next RouterLink contract](development/protocol/routerlink-next.md).
+This is the canonical guide for integrating modules and hosts with the standalone RouterLink Next (v2) candidate. The candidate's production listener serves v2 only. Use the executable and Python package from the same revision. The examples use the explicit Next Python entry points available before the coordinated switch of the default Python API.
 
-Use this guide to write a module, user interface, adapter (such as Yami MCP Client), or model core without reading the router implementation. All are ordinary RouterLink v1 participants. Agree on event types, operation names, JSON shapes, and domain errors with the other participants. The router has no built-in application roles; it does not interpret payloads or orchestrate workflows. Carry your own correlation ID in JSON when several events belong to the same application request.
+For other languages, generate bindings from [`router_link_next.proto`](development/protocol/router_link_next.proto) and follow the [wire reference](development/protocol/routerlink-next-reference.md). The release workflow stages `MODULE-GUIDE.md`, `router_link_next.proto` and `routerlink-next-reference.md` together; in a flat artifact directory, the IDL and reference are beside this guide. For the already released v1 protocol, see the [v0.1.1 module guide](https://github.com/user7851/yami-router/blob/8704879dee05ae6dc4df9a470da8c3212d228cb2/MODULE-GUIDE.md). The historical embedded `router_module.proto` is a separate protocol.
 
-## 1. Install and configure
+## Install and select a profile
 
-Run on **x86-64 Linux with glibc 2.39+** for the prebuilt binary. Download `yami-router-linux-x86_64.tar.gz` and its `.sha256` file from [GitHub Releases](https://github.com/user7851/yami-router/releases), then verify and extract it:
-
-```sh
-sha256sum -c yami-router-linux-x86_64.tar.gz.sha256
-tar -xzf yami-router-linux-x86_64.tar.gz
-```
-
-The binary does not require Rust or Python. For the Python examples below, install Python 3.11+ with `venv` and `pip`. From a checkout of the same release tag:
+Use Python 3.11 or newer. From the checkout root, in an active virtual environment, install `python -m pip install .` (or `python -m pip install '.[tools]'` for full). [Build the matching standalone executable](README.md#build-from-source) separately. The profiles are under `python/examples` in the checkout:
 
 ```sh
-python3 -m venv .venv
-.venv/bin/python -m pip install .
+# Linux, from the checkout root
+python -m yami.cli_next --router ./target/release/yami-router --journal ./yami-next.jsonl --config ./python/examples/next-minimal.json
 ```
-
-Set `ROUTER_BIN` to the absolute path of the extracted binary. Alternatively, build with the pinned Rust toolchain (`cargo build --release --locked -p yami-router`) and use `target/release/yami-router` (add `.exe` on Windows).
-
-On Windows x64, use `yami-router-windows-x86_64.zip` instead. Run in PowerShell:
 
 ```powershell
-$archive = 'yami-router-windows-x86_64.zip'
-$expected = (Get-Content "$archive.sha256" -Raw).Split(' ')[0]
-if ((Get-FileHash $archive -Algorithm SHA256).Hash -ne $expected) { throw 'Checksum mismatch' }
-Expand-Archive $archive -DestinationPath .\router-bin
-$env:ROUTER_BIN = (Resolve-Path .\router-bin\yami-router.exe).Path
-py -3 -m venv .venv
-.\.venv\Scripts\python.exe -m pip install .
+# Windows, from the checkout root
+python -m yami.cli_next --router .\target\release\yami-router.exe --journal .\yami-next.jsonl --config .\python\examples\next-minimal.json
 ```
 
-In `router.json` below, use `"command": [".venv/Scripts/python.exe", "worker.py"]` on Windows.
-
-Save this as `router.json` in the launcher's working directory, next to `worker.py`:
-
-```json
-{
-  "subscriptions": ["example.*"],
-  "variables": {"example.locale": "en"},
-  "modules": {
-    "worker": {
-      "command": [".venv/bin/python", "worker.py"],
-      "restart_limit": 1,
-      "access": {
-        "publish": ["example.ready"],
-        "subscribe": ["example.request"],
-        "read_variables": ["example.locale"],
-        "provide": ["example.echo"],
-        "call": []
-      }
-    }
-  }
-}
-```
-
-| Setting | Meaning |
+| Profile | What it starts and does |
 | --- | --- |
-| `subscriptions` | Initial subscriptions for the bundled CLI. Modules declare their own in `Hello` or add them with `Subscribe`. |
-| `variables` | Initial values written by the CLI after it connects. A module may see them in the snapshot or in subsequent updates. |
-| `modules.<id>.command` | Required executable and arguments. Runs in the launcher's working directory, without a shell. Standard input and output are discarded; stderr is inherited. A user-facing process that needs terminal input can be the launcher. |
-| `modules.<id>.restart_limit` | `0`–`3` additional starts after spawn failure or nonzero/abnormal exit. Defaults to `0`; a successful exit is not restarted. |
-| `modules.<id>.access` | `publish` sends events, `subscribe` receives matching events, `read_variables` reads other participants' contributions, `provide` declares operations, and `call` invokes operations. Omitted rights deny access. Writing and reading your own contributions needs no extra permission. |
+| [Minimal](python/examples/next-minimal.json) | One text turn at a time, without tools or history. |
+| [Full](python/examples/next-full.json) | Adds the MCP tools and SQLite context workers. `/uppercase hello` requests a tool turn. `./disable-uppercase` toggles tool availability; history lives at `./first-turn-history.sqlite3`. Paths are relative to the inherited working directory. |
+| [Monitor](python/examples/next-monitor.json) | Starts the Next model and shows lifecycle and matching publications without reading stdin or sending a turn. Subscribes to `example/*` and `first_turn/*` and explicitly seeds `example.locale` to `"en"`. This profile does not include the example echo worker below. |
 
-The top-level fields above are optional. The bundled launcher uses `cli` as the instance owner, with full permissions; do not reuse that ID for a module. Names and request IDs are case-sensitive, 1–128 ASCII characters, with nonempty dot-separated segments made from letters, digits, `_`, and `-`. Filters accept an exact name, `prefix.*` (matches `prefix.name`, not `prefix`), or `*`. A subscription does not grant permission by itself.
+Pass the full or monitor profile's path to `--config` to select it. The CLI profile takes `modules`, `subscriptions`, `seed`, and `first_turn`. Omit `first_turn` for monitor; otherwise it must be the name of a configured model. Each module specifies `command` (argv, no shell), optional `restart_limit` (0–3 extra attempts after failure; default 0), and optionally Next `access`. `publish` and `subscribe` list exact two-key channel addresses; `provide` and `call` list exact operation names. Missing rules deny that direction for managed modules. The bootstrap owner is unrestricted by these lists. `access` grants permission; it does not install any subscriptions or advertise an operation. No v1 `variables` or `read_variables` settings carry over. Replace `python` in `command` with an absolute path to the chosen interpreter if the supervisor's `PATH` does not resolve the active environment.
 
-## 2. Write and run a module
+CLI opens the owner Connect, awaits `Ready` and the ack of each profile subscription, then writes `seed` as one explicit batch and checks all edit results. Seed addresses must be exact non-root object-key paths. A failed or uncertain seed stops startup; successful edits in the same batch are not rolled back or replayed. Workers may start before the owner writes seed. Monitor activates with no operations and displays JSON lines for initial and later presence and for deliveries. First-turn delegates to `yami.first_turn_cli_next.run(peer, model, *, tools_owner=None, lines=None, on_presence=None)` once per Connect. It installs its own response subscriptions, activates, and runs input until EOF. The optional lifecycle callback is synchronous.
 
-Save this as `worker.py`:
+## Python Peer and session setup
 
-```python
-import asyncio
-import json
-import sys
+Use `from yami.client_next import Peer`. `Peer(target, participant, token, *, part_bytes=256*1024, handshake_timeout=5, max_pending=1024, max_deliveries=64, max_invocations=64, max_peer_changes=64)` is a single-use async context manager on one event loop. `async with` waits for `Ready`. Its properties `generation` and `peers` expose the current generation and a copy of the current presence map; `closed` is an `asyncio.Event`. The Peer reader keeps presence current; the application must consume changing presence if it stays connected. Consume each needed event stream from one task. Drain unused presence notifications on long-lived workers as well: if a bounded event queue fills, the Peer closes rather than silently losing events.
 
-from yami.client import ConnectionClosed, Peer
+Commands are synchronous submissions that return an `Operation` with `request_id`; use `await operation.result()` for the terminal. Inputs are Python JSON-compatible values; the client encodes them. `Delivery.json`, `Invocation.json` and successful/failed `CallResult.json` are bytes. State results are assembled, decoded Python values (JSON fractions decode to `Decimal`; convert as appropriate before writing them back through the JSON encoder).
 
+| Peer API | Result or stream |
+| --- | --- |
+| `publish(value)` | `PublishAck`: queued/skipped counts, not delivery or execution. |
+| `subscribe(address)`, `unsubscribe(address)`, `replace_subscription(old, new)` | `ChangeAck`: check `OK`, `NO_CHANGE`, or `NOT_FOUND` as appropriate. |
+| `state_read(addresses)`, `state_write(edits)`, `state_delete(edits)` | Decoded `{"results":[...]}`; check each row. Delete edits use `{"address": A}`; write edits also carry `value`. Only state writes automatically switch to multipart upload if needed. |
+| `activate(operations=())` | `ChangeAck`; do this after subscription acks and when handlers can serve. |
+| `call(operation, value, *, timeout_ms=5000, target=None)` | `CallResult`; `target` is a protobuf `PeerRef`, normally taken from `peer.peers[name].peer`. |
+| `complete(invocation, value, *, succeeded)` | `ChangeAck`; use the `Invocation` from this same Peer, and handle `NOT_FOUND` without rerunning the handler. |
+| `cancel(target)` | `CancelAck` for a fresh command targeting an `Operation` from this Peer. The target gets its own terminal. |
+| `deliveries()`, `peer_changes()`, `invocations()` | Async iterators of `Delivery`, `Presence` and `Invocation`, respectively. |
 
-async def main():
-    async with Peer.from_env(
-        operations=["example.echo"], subscriptions=["example.request"]
-    ) as peer:
-        locale = "en"
-        for variable in peer.snapshot.variables:
-            if (variable.name, variable.owner) == ("example.locale", "cli"):
-                locale = json.loads(variable.json)
+Process stdout `ready`, wire `Ready`, `ACTIVE` and application readiness are separate. For first-turn, both sides confirm their subscriptions before activation; the model publishes `first_turn.ready` for the current active CLI generation, whether the CLI was already present or became active later. The CLI checks the authenticated model name and generation and the addressed CLI generation, and correlates turn replies with `turn_id`. Full determines its catalog provider from the single configured `access.provide` entry for `chat.tools.catalog` (multiple providers are a configuration error). CLI and model retrieve catalog by calling that operation on a pinned active supplier and checking the executor and current generation. The catalog is neither a state snapshot nor proof a subsequent call will succeed. Minimal and monitor do not poll it.
 
-        (ready,) = await peer.publish([("example.ready", {"ready": True})])
-        if ready.outcome != "accepted":
-            raise RuntimeError(f"example.ready rejected: {ready.reason}")
+State is shared and explicit: read where needed, check `not_found` separately from `ok` with `null`, and never use a value in the tree to authenticate its author. If an application requires durable state, it owns restoration. The bundled context worker keeps history in its own SQLite database and serves it through calls. Subscriptions apply to whole publications; the matched address does not limit which fields a recipient sees.
 
-        async for frame in peer.events():
-            if frame.HasField("variable"):
-                variable = frame.variable
-                if (variable.name, variable.owner) == ("example.locale", "cli"):
-                    locale = "en" if variable.removed else json.loads(variable.json)
-            elif frame.HasField("event"):
-                print(f"received {frame.event.message.type}", file=sys.stderr)
-            elif frame.HasField("invoke") and frame.invoke.operation == "example.echo":
-                request = json.loads(frame.invoke.json)
-                if not isinstance(request, dict) or not isinstance(request.get("text"), str):
-                    await peer.reply(frame.id, {"error": "invalid_text"}, succeeded=False)
-                else:
-                    await peer.reply(frame.id, {"text": request["text"], "locale": locale})
+## Example: supervised Next worker
 
+Save this as `next_echo_worker.py`. It subscribes to `example/request`, provides `example.echo`, and sends one best-effort `example/ready` publication. The worker handles locale at the point of use, so a seed written after the worker starts can still apply to the first request. The host below waits on lifecycle instead of the one-shot ready publication. This is example code, not a shipped worker.
 
-if __name__ == "__main__":
-    try:
-        asyncio.run(main())
-    except ConnectionClosed as error:
-        raise SystemExit(str(error)) from error
-```
-
-```sh
-.venv/bin/yami --router "$ROUTER_BIN" --config router.json --journal ./yami-router.jsonl
-```
-
-On Windows: `.\.venv\Scripts\yami.exe --router $env:ROUTER_BIN --config router.json --journal yami-router.jsonl`.
-
-Expect a status with `"participant": "worker"` and `"connected": true`. The CLI prints `example.ready` only if it subscribed before the worker published it. `accepted` with `queued: 0` is valid. The CLI's monitor mode does not send test calls; stop it with `Ctrl+C` before trying the next example.
-
-### Launch from your own interface or model core
-
-Save as `host.py` and run `ROUTER_BIN="$ROUTER_BIN" .venv/bin/python host.py` (PowerShell: `.\.venv\Scripts\python.exe host.py` with `$env:ROUTER_BIN` set). This starts its own instance and verifies both publication and request/reply. Call `launch()` from the main thread. It accepts `modules` and optional `subscriptions`; unlike the CLI, it does not read `router.json` or apply its `variables` for you. Long-running hosts should arrange to exit the context cleanly on shutdown.
+The bundled tools and context workers use the same environment: they open the Peer, drain presence, activate their operations, and handle each `Invoke` with `Complete`. The first-turn model instead subscribes and publishes; it activates with an empty operation list.
 
 ```python
 import asyncio
-from contextlib import aclosing
 import json
 import os
-from pathlib import Path
+import sys
 
-from yami.cli import launch
+from yami import router_link_next_pb2 as wire
+from yami.client_next import Peer
+
+LOCALE = {"example": {"locale": True}}
+REQUEST = {"example": {"request": True}}
 
 
-async def wait_for_worker(peer):
-    def available(participant):
-        return (participant.id == "worker" and participant.connected
-                and "example.echo" in participant.operations)
+async def read_locale(peer):
+    row, = (await peer.state_read([LOCALE]).result())["results"]
+    if row["status"] == "not_found":
+        return "en"
+    if row["status"] != "ok":
+        raise RuntimeError(f"locale read failed: {row['status']}")
+    return row["value"] if isinstance(row["value"], str) else "en"
 
-    if any(available(p) for p in peer.snapshot.participants):
-        return
-    async with asyncio.timeout(5), aclosing(peer.events()) as events:
-        async for frame in events:
-            if frame.HasField("participant") and available(frame.participant):
-                return
-    raise RuntimeError("worker did not connect")
+
+async def serve_calls(peer):
+    async for invocation in peer.invocations():
+        data = json.loads(invocation.json)
+        if (invocation.operation == "example.echo" and isinstance(data, dict)
+                and isinstance(data.get("text"), str)):
+            reply = {"text": data["text"], "locale": await read_locale(peer)}
+            ack = await peer.complete(invocation, reply, succeeded=True).result()
+        else:
+            ack = await peer.complete(invocation, {"error": "expected text"}, succeeded=False).result()
+        if ack.status not in (wire.CHANGE_STATUS_OK, wire.CHANGE_STATUS_NOT_FOUND):
+            raise RuntimeError("unexpected completion status")
+
+
+async def serve_publications(peer):
+    async for delivery in peer.deliveries():
+        if delivery.sender == "cli":
+            request = json.loads(delivery.json)["example"]["request"]
+            locale = await read_locale(peer)
+            print(f"received example/request ({locale}): {request!r}", file=sys.stderr)
+
+
+async def drain_presence(peer):
+    async for _ in peer.peer_changes():
+        pass
 
 
 async def main():
-    config = json.loads(Path("router.json").read_text(encoding="utf-8"))
-    async with launch(os.environ["ROUTER_BIN"], "yami-router.jsonl", config["modules"]) as peer:
-        await wait_for_worker(peer)
-        (sent,) = await peer.publish([("example.request", {"text": "hello"})])
-        if sent.outcome != "accepted" or sent.queued != 1:
-            raise RuntimeError(f"event was not queued: {sent}")
-        result = await peer.call("example.echo", {"text": "hello"}, timeout_ms=2000)
-        if result.outcome != "succeeded":
-            raise RuntimeError(f"{result.outcome}: {result.reason}")
-        print(json.loads(result.json))
+    target = (os.environ["YAMI_ADDRESS"] if os.name == "nt"
+              else "unix:" + os.environ["YAMI_SOCKET"])
+    async with Peer(target, os.environ["YAMI_PARTICIPANT"], os.environ["YAMI_TOKEN"]) as peer:
+        async with asyncio.TaskGroup() as tasks:
+            tasks.create_task(serve_calls(peer))
+            tasks.create_task(serve_publications(peer))
+            tasks.create_task(drain_presence(peer))
+            ack = await peer.subscribe(REQUEST).result()
+            if ack.status not in (wire.CHANGE_STATUS_OK, wire.CHANGE_STATUS_NO_CHANGE):
+                raise RuntimeError("subscription failed")
+            ack = await peer.activate(["example.echo"]).result()
+            if ack.status not in (wire.CHANGE_STATUS_OK, wire.CHANGE_STATUS_NO_CHANGE):
+                raise RuntimeError("activation failed")
+            await peer.publish({"example": {"ready": {}}}).result()
 
 
 if __name__ == "__main__":
     asyncio.run(main())
 ```
 
-Expected output: `{'text': 'hello', 'locale': 'en'}`. To set initial variables as the host, call `peer.set_variable(name, value, instance_lifetime=True)` and check its outcome. A launcher written in another language can start the binary directly using the [launcher contract](development/router-platform-specification.md#launcher-contract).
+## Example: launch from your own host
 
-## 3. Connect from any language
+Save this as `next_echo_host.py` beside `next_echo_worker.py` and run `python next_echo_host.py <router-binary>` with the path to the matching Next executable. `yami.cli_next.launch(binary, journal, modules, *, subscriptions=())` owns the router subprocess and opens an owner Peer named `cli`; supplied subscriptions are acknowledged before it yields. It takes the modules map, not an entire CLI profile. Seed, activation, application I/O and calls are the host's responsibility. Use `launch` from the main thread on Linux or Windows.
 
-Generate your client from [`router_link.proto`](development/protocol/router_link.proto) from the router release. If you received this guide by itself, get the `.proto` (or the source archive) from [the release](https://github.com/user7851/yami-router/releases). The unrelated `router_module.proto` is not wire-compatible.
+```python
+import asyncio
+import json
+from pathlib import Path
+import sys
 
-1. Read `YAMI_PARTICIPANT` (ID) and `YAMI_TOKEN` (credential) from the environment. On Linux, use `YAMI_SOCKET` to open a local gRPC channel over the Unix socket (for example `unix:/path/to/router.sock` with HTTP/2 authority `localhost`). On Windows, use `YAMI_ADDRESS` as the gRPC target (`127.0.0.1:<port>`). Neither transport uses TLS.
-2. Open the bidirectional `/yami.router.v1.RouterLink/Connect` stream. Within five seconds, send `ClientFrame.hello` with `participant`, `token`, `operations` (exact names permitted by `provide`), and `subscriptions` (filters). The `Hello` frame can have an empty ID. The first successful response is `Snapshot`, listing participants and visible variables. Duplicate simultaneous connections for the same ID are rejected; reconnects get a new `generation`.
-3. Keep both directions of the stream open. Read continuously and separate responses (`Ack`, `Reply`, `ProtocolError`) from unsolicited frames (`Event`, `Variable`, `Participant`, `Invoke`). After `Hello`, assign each request a valid nonempty ID unique among in-flight requests. To answer `Invoke`, send `ClientFrame.reply` with the **ID from that Invoke**, not an ID you generated. The router correlates the response with the caller's original request ID. The executor receives no acknowledgement for its `Reply`.
-4. Encode `json` as one UTF-8 JSON value, without `NaN` or `Infinity`. Router-generated errors may omit JSON. A `ProtocolError` with an ID applies to that request; without an ID it applies to the connection. Invalid handshake declarations and authentication failures are gRPC status errors.
+from yami import router_link_next_pb2 as wire
+from yami.cli_next import launch
 
-In Python, `Peer.from_env(...)` handles the transport, handshake, and request IDs. Use only one `peer.events()` consumer. Treat `peer.snapshot` as the initial view, not a live cache. Offload slow work from the consumer to bounded tasks so it can keep draining events.
 
-## 4. Use events, calls, and state correctly
+def active_worker(peer):
+    worker = peer.peers.get("worker")
+    if (worker is not None and worker.phase == wire.PHASE_ACTIVE
+            and "example.echo" in worker.operations):
+        return worker.peer
+    return None
 
-### Events
 
-- `Publish` / `peer.publish([(type, value), ...])` accepts 1–32 items. A valid-size batch is processed in order, independently per item, without rollback. Each eligible connected subscriber can get at most one copy per item even if multiple filters match. The publisher can receive its own event if subscribed and permitted.
-- `Ack.outcomes` has one result per item in input order: `accepted` or `rejected` with `reason`, `queued` (successful queue placements), and `skipped` (failed placements among matching peers). Queueing is not delivery or application processing. An empty or oversized batch instead gets one correlated `ProtocolError` with `invalid_batch_size`, with no deliveries; Python raises `RequestRejected` with a `reason` attribute.
-- `Subscribe` and `Unsubscribe` (Python `peer.subscribe` and `peer.unsubscribe`) return a single item outcome and affect future publications on the current connection only. Status changes, variable changes, and invocations are not routed by event subscriptions.
+async def wait_for_worker(peer):
+    async with asyncio.timeout(10):
+        target = active_worker(peer)
+        if target is not None:
+            return target
+        async for _ in peer.peer_changes():
+            target = active_worker(peer)
+            if target is not None:
+                return target
+    raise RuntimeError("worker not active")
 
-### Calls
 
-Use `peer.call(operation, value, timeout_ms=...)` to request one result. The caller needs `call`; the executor must declare the operation with `provide` permission. Validate the payload before executing. An executor sends `succeeded` or `failed`; put domain error details in JSON. `reason` is reserved for the router.
+async def main(binary):
+    modules = {"worker": {
+        "command": [sys.executable, str(Path(__file__).with_name("next_echo_worker.py").resolve())],
+        "access": {
+            "subscribe": [{"example": {"request": True}}],
+            "publish": [{"example": {"ready": True}}],
+            "provide": ["example.echo"],
+        },
+    }}
+    async with launch(binary, "./next-example.jsonl", modules) as peer:
+        async with asyncio.timeout(15):
+            seed = await peer.state_write([
+                {"address": {"example": {"locale": True}}, "value": "en"},
+            ]).result()
+            if seed != {"results": [{"status": "ok"}]}:
+                raise RuntimeError(f"seed rejected: {seed}")
+            ack = await peer.activate().result()
+            if ack.status not in (wire.CHANGE_STATUS_OK, wire.CHANGE_STATUS_NO_CHANGE):
+                raise RuntimeError("host activation failed")
+            target = await wait_for_worker(peer)
+            publication = await peer.publish({"example": {"request": {"text": "hello"}}}).result()
+            if publication.queued != 1:
+                raise RuntimeError("request not queued to worker")
+            reply = await peer.call("example.echo", {"text": "hello"}, target=target).result()
+            if reply.outcome != wire.CALL_OUTCOME_SUCCEEDED or reply.executor != target:
+                raise RuntimeError(f"echo failed: {wire.CallOutcome.Name(reply.outcome)}")
+            print(json.loads(reply.json))
 
-| Outcome | Meaning |
-| --- | --- |
-| `succeeded` | The executor confirmed success. |
-| `failed` | The executor reported a domain error, or the router rejected the request (`invalid_call`, `permission_denied`). Check `reason` before decoding JSON. |
-| `unavailable` | No eligible executor, or the invocation could not be queued to it. |
-| `ambiguous` | More than one eligible executor; no invocation was sent. |
-| `resource_exhausted` | The router reached its pending-call limit. |
-| `unknown` | The invocation was queued, then its deadline elapsed or the executor disconnected. The action may have run. |
 
-The timeout is 1–300,000 ms from queueing the `Invoke`. An elapsed timeout or caller disconnect does not cancel execution; late replies do not restore the result. Do not automatically retry side effects on `unknown`, `ConnectionClosed`, or local `TimeoutError`. If the application needs retries, agree on idempotency and an application-level way to check the prior outcome.
+if __name__ == "__main__":
+    asyncio.run(main(sys.argv[1]))
+```
 
-### State and readiness
+Expected output: `{'text': 'hello', 'locale': 'en'}`. Publication and call are separate operations; queueing the first does not prove that it ran before the call. An application needing that order must implement an application acknowledgment. A reconnect between presence lookup and call cannot redirect this pinned call to the replacement worker.
 
-- `SetVariable` / `peer.set_variable(name, value)` updates your contribution. Contributions use `(name, owner)` as the key; same-name values from multiple owners are not merged. With `remove=True`, remove your own contribution. On `Variable.removed`, remove the key locally without decoding JSON.
-- Connection-lifetime contributions disappear on disconnect. Only the instance owner may set `instance_lifetime=True`. All values are in memory; use a separate component for durable history.
-- `Participant.connected` is a transport status. For readiness visible to late joiners, use a readable state contribution or a check operation. A one-off event can only notify participants who are already subscribed.
+## Direct platform bootstrap
 
-## 5. Plan for limits and disconnects
+An external host that starts the standalone executable uses the [platform launcher contract](development/router-platform-specification.md#launcher-contract) for the bootstrap JSON, ready line and process lifetime on Linux and Windows. It then opens a v2 owner Connect with its chosen owner ID and token (first-turn expects `cli`). Profile `subscriptions`, `seed` and `first_turn` stay on the host side. The optional top-level `result_part_bytes` is a server bootstrap setting, not a CLI profile option. The [current default is 64 KiB](development/protocol/routerlink-next-reference.md#boundaries-transfers-and-failures); the cross-platform measurement matrix is still in progress.
 
-| Resource | Limit |
-| --- | --- |
-| Participants | 64 including the owner |
-| Filters and declarations | Up to 32 entries per permission list, 32 subscriptions, and 32 declared operations per connection |
-| JSON and protobuf | 64 KiB per JSON value; 1 MiB per protobuf message, including a full batch |
-| Server outgoing queue | 64 frames per connection; overflow disconnects the slow peer |
-| Pending calls | 1024 per instance |
-| State contributions | 256 entries and 512 KiB combined, including protobuf overhead |
+## Reconnect and uncertain results
 
-After disconnect, stop old session handlers and rebuild from a fresh snapshot. Reapply subscriptions and state as appropriate. A still-running module can reconnect with its current token after the old connection closes; a supervised restart receives a fresh token. `Peer` instances are single-use and have no automatic reconnect or retry. There is no message replay or durable delivery.
-
-Cancelling a Python task waiting for a `Peer` request stops the local wait. If the write has already started, the router may still receive and act on the request; cancellation does not retract it or close the shared connection.
-
-Use the router's JSONL journal and the module's stderr to diagnose startup and delivery. The journal records metadata and outcomes without tokens or message bodies. This profile assumes trusted local processes: a private socket and tokens do not isolate code running under the same UID. Do not put secrets in shared variables or logs.
+- Start a new Peer and consumer tasks on reconnect; discard old generations, cached catalogs, pending handlers and references. Reinstall and confirm subscriptions, then reactivate. Rebuild readiness from the new `Ready` and subsequent `PeerChanged`; do not treat `router.subscriptions` as a presence feed. On peer replacement invalidate that peer's local readiness and any turn bound to it. Application state survives Connect loss, but not router restart; seed/restore only when your application has established it is appropriate.
+- `RequestRejected` carries a correlated `RequestError` code. Transport loss or invalid replies can leave a started mutation with `OutcomeUnknown`; do not blindly retry. A router `CALL_OUTCOME_UNKNOWN` is a valid terminal indicating possible execution after handoff, whereas local `OutcomeUnknown` means the client lacks a usable terminal. `FAILED` is an executor application reply; `UNAVAILABLE`, `AMBIGUOUS` and call `RESOURCE_EXHAUSTED` are distinct pre-handoff outcomes.
+- Cancelling an await (including `asyncio.timeout`) does not cancel the operation or Connect. To cancel an eligible read/pre-commit write, submit `peer.cancel(operation)` and inspect both terminals. A call's `operation.result(timeout=seconds)` has a separate local wait policy: default is the requested handoff budget plus five seconds; expiry before writer start releases the queued call with `CallNotSent`, otherwise it raises `OutcomeUnknown` and continues tracking any late terminal. A timeout alone cannot prove that an effect did not occur. Neither Peer nor launcher replays commands.

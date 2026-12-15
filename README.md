@@ -1,70 +1,10 @@
 # Yami Router
 
-Yami Router connects local processes on Linux and Windows. Each router instance belongs to the application that starts it.
+Yami Router connects trusted local processes on Linux and Windows. Each router instance belongs to the application that starts it.
 
-## Next RouterLink
+The standalone candidate serves **RouterLink Next (v2)** on its production listener, with no v1 fallback. It routes JSON publications by nested addresses, supports request/reply calls pinned to a peer generation, and provides one volatile shared JSON tree. Clients read and edit state explicitly. Multipart state transfers can span frames; each complete protobuf envelope is limited to 8 MiB.
 
-The next RouterLink routes publications by nested JSON addresses and provides one shared JSON tree in memory. Modules read and change state directly; subscriptions apply only to publications. Addresses can use `*` to match every key at one level for reads, deletes, and publication subscriptions. Writes name the exact destination. Frames have an 8 MiB ceiling, and larger state values can be read and written across multiple frames. The new protocol will not support v1 clients.
-
-- [Next RouterLink contract](development/protocol/routerlink-next.md): agreed behavior and open protocol details.
-- [Implementation and migration plan](development/IMPLEMENTATION-ROUTERLINK-NEXT.md): repository changes, verification, and client migration.
-
-## Released RouterLink v1
-
-The instructions below describe the released implementation. It starts configured modules and routes events, request/reply calls, and variable contributions over gRPC.
-
-## Install and run
-
-Download the archive for your platform and its `.sha256` file from [GitHub Releases](https://github.com/user7851/yami-router/releases). Neither binary requires Rust or Python when used with your own launcher.
-
-### Linux x86-64 (glibc 2.39+)
-
-```sh
-sha256sum -c yami-router-linux-x86_64.tar.gz.sha256
-tar -xzf yami-router-linux-x86_64.tar.gz
-```
-
-To use the bundled `yami` CLI, install the Python client from a checkout of the same release tag. This step requires **Python 3.11+**, `venv`, and `pip`; it does not build the router. Set `ROUTER_BIN` to the absolute path of the extracted executable, then run these commands from the checkout:
-
-```sh
-python3 -m venv .venv
-.venv/bin/python -m pip install .
-.venv/bin/yami --router "$ROUTER_BIN" --journal ./yami-router.jsonl
-```
-
-### Windows x64 (Windows 11 or Windows Server 2025)
-
-Run in PowerShell, from a checkout of the same release tag with the downloaded archive in the current directory. Python 3.11+ is needed only for the bundled CLI.
-
-```powershell
-$archive = 'yami-router-windows-x86_64.zip'
-$expected = (Get-Content "$archive.sha256" -Raw).Split(' ')[0]
-if ((Get-FileHash $archive -Algorithm SHA256).Hash -ne $expected) { throw 'Checksum mismatch' }
-Expand-Archive $archive -DestinationPath .\router-bin
-$env:ROUTER_BIN = (Resolve-Path .\router-bin\yami-router.exe).Path
-py -3 -m venv .venv
-.\.venv\Scripts\python.exe -m pip install .
-.\.venv\Scripts\yami.exe --router $env:ROUTER_BIN --journal .\yami-router.jsonl
-```
-
-Without `--config`, the CLI starts an instance with no modules and prints participant status. Press `Ctrl+C` to stop it. A custom launcher can start the binary directly using the [bootstrap contract](development/router-platform-specification.md#launcher-contract).
-
-## Connect a module
-
-1. Agree on event types, operation names, and JSON payloads with the other participants.
-2. Add the module to `router.json` under `modules`. Use its participant ID as the key, give it a `command` array (executable and arguments), and grant only the `access` it needs. Set `restart_limit` to `0`–`3` additional starts after a failure; the default is `0`. Commands run without a shell and relative to the launcher's working directory. The bundled launcher reserves `cli` for itself.
-3. Read `YAMI_PARTICIPANT`, `YAMI_TOKEN`, and the transport endpoint (`YAMI_SOCKET` on Linux, `YAMI_ADDRESS` on Windows). Open `RouterLink.Connect`, send `Hello` with your credentials, offered operations, and initial subscriptions, then wait for `Snapshot`. In Python, `async with Peer.from_env(operations=..., subscriptions=...) as peer:` performs the handshake.
-4. Keep reading the stream. Handle events and state changes, and reply to `Invoke` using its invocation ID. If the connection closes, start a fresh session from a new snapshot. Do not automatically retry calls that may already have executed.
-5. Run `yami --router "$ROUTER_BIN" --config router.json`. The [standalone module guide](MODULE-GUIDE.md) includes a ready-to-copy configuration, Python module and launcher examples, and the contract for other languages.
-
-| Capability | Use | Required permission and behavior |
-| --- | --- | --- |
-| Send and receive events | `Publish`, `Subscribe`, `Unsubscribe` | `publish` and `subscribe` are separate. A publication acknowledgement reports queueing, not processing. |
-| Get a result from one executor | `Call` → `Invoke` → `Reply` | `call` for the caller, `provide` for the executor. Zero executors yields `unavailable`; multiple executors yields `ambiguous`. A timeout after queueing can yield `unknown`. |
-| Share current state | `SetVariable`, `Snapshot`, `Variable` | A participant can write its own contributions; `read_variables` grants access to others'. Contributions are keyed by `(name, owner)`. |
-| Observe participants | `Snapshot`, `Participant` | Connection status is visible to all participants. It does not imply application readiness. |
-
-Omitted permissions deny access. Filters accept exact names, `prefix.*`, or `*`. Messages carry UTF-8 JSON (up to 64 KiB per value) in protobuf frames (up to 1 MiB). A `Publish` request can contain 1–32 events. Queues are bounded; a slow peer can be disconnected. The router does not persist or replay messages, retry calls, or cancel work already sent to an executor. It uses a private Unix socket on Linux and a loopback-only TCP listener on Windows. Tokens authenticate participants; the router is intended for trusted local processes.
+For the already released RouterLink v1, use the [v0.1.1 release archives](https://github.com/user7851/yami-router/releases/tag/v0.1.1) and the [v0.1.1 module guide](https://github.com/user7851/yami-router/blob/8704879dee05ae6dc4df9a470da8c3212d228cb2/MODULE-GUIDE.md). The instructions below are for building the Next candidate from source.
 
 ## Build from source
 
@@ -72,19 +12,18 @@ Install Rust with `rustup` and use the toolchain pinned in `rust-toolchain.toml`
 
 ```sh
 cargo build --release --locked -p yami-router
+cargo test --locked -p yami-router -p router-protocol
 ```
 
-The executable is `target/release/yami-router` (`target\release\yami-router.exe` on Windows). After installing the Python client as above, verify the build with:
+The executable is `target/release/yami-router` (`target\release\yami-router.exe` on Windows). A custom host can run it without Python using the [platform launcher contract](development/router-platform-specification.md#launcher-contract). For the demo profiles, install the Python package from the same checkout.
 
-```sh
-cargo test --locked -p yami-router
-.venv/bin/python python/smoke_router.py ./target/release/yami-router
-.venv/bin/python python/smoke_reconnect.py ./target/release/yami-router
-```
+## Install and run
+
+With Python 3.11+ in an active virtual environment, run `python -m pip install .` from the repository root. See the [module guide](MODULE-GUIDE.md#install-and-select-a-profile) for the explicit Next CLI commands for Linux and Windows and for the minimal, full and monitor profiles. Use `python -m pip install '.[tools]'` for the full profile.
 
 ## Reference
 
-- [Module integration guide](MODULE-GUIDE.md): configuration, working examples, limits, and error handling.
-- [RouterLink v1 (`.proto`)](development/protocol/router_link.proto): wire contract for generating clients.
-- [Router specification](development/router-platform-specification.md): launcher contract, lifecycle, and protocol guarantees.
-- [Implementation plan](development/IMPLEMENTATION-PLAN.md): current work and verification status.
+- [Canonical Next module guide](MODULE-GUIDE.md): configure a module, run a demo, or write your own worker and host.
+- [Next IDL](development/protocol/router_link_next.proto) and [wire reference](development/protocol/routerlink-next-reference.md): generate bindings and implement a client.
+- [Platform specification](development/router-platform-specification.md): Linux UDS, Windows loopback, bootstrap and process lifetime.
+- [Python package](python/README.md) and [cutover plan](development/IMPLEMENTATION-NEXT-CUTOVER.md).
