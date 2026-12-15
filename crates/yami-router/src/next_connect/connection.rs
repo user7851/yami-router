@@ -181,9 +181,7 @@ impl Connection {
                 );
                 Ok(())
             }
-            _ if self.pending.len() >= MAX_OPERATIONS || self.workers.len() >= MAX_OPERATIONS => {
-                self.error(id, ErrorCode::ResourceExhausted)
-            }
+            _ if !self.admit_work()? => self.error(id, ErrorCode::ResourceExhausted),
             Input::Call(call) => {
                 self.begin(id, Kind::Other, false);
                 self.workers
@@ -237,6 +235,22 @@ impl Connection {
             }
             Input::Hello(_) | Input::UploadPart(_) => unreachable!("handled above"),
         }
+    }
+
+    fn admit_work(&mut self) -> Result<bool, Status> {
+        // A ready inbound frame can win select over job completion. Reap
+        // already finished work before rejecting at the admission boundary.
+        // Bound the sweep even when completing one phase starts another.
+        for _ in 0..self.workers.len() {
+            if self.pending.len() < MAX_OPERATIONS && self.workers.len() < MAX_OPERATIONS {
+                break;
+            }
+            let Some(work) = self.workers.try_join_next() else {
+                break;
+            };
+            self.complete(work.map_err(|_| Status::internal("request worker failed"))?)?;
+        }
+        Ok(self.pending.len() < MAX_OPERATIONS && self.workers.len() < MAX_OPERATIONS)
     }
 
     fn begin(&mut self, id: u64, kind: Kind, timeout: bool) {
@@ -615,6 +629,83 @@ impl Connection {
         self.prefer_result = false;
         Some(frame(id, Body::ResultPart(chunk)))
     }
+}
+
+#[cfg(test)]
+#[tokio::test]
+async fn admission_reaps_finished_publications_before_rejecting() {
+    let router = NextRouter::new(
+        BTreeMap::from([(
+            "publisher".into(),
+            "test-only-token-for-admission-0000".into(),
+        )]),
+        BTreeMap::from([("publisher".into(), Access::owner())]),
+        1024,
+        Duration::from_secs(15),
+    );
+    let (small, mut replies) = mpsc::channel(SMALL_QUEUE);
+    let (stop, _) = watch::channel(None);
+    let (accepted, _) = router
+        .owner
+        .lock()
+        .unwrap()
+        .admit(
+            wire::Hello {
+                participant: "publisher".into(),
+                token: "test-only-token-for-admission-0000".into(),
+            },
+            small,
+            stop,
+        )
+        .unwrap();
+    let revision = router.owner.lock().unwrap().routing_revision;
+    let mut connection = Connection::new(router, accepted);
+    let (release, released) = watch::channel(false);
+    let mut tasks = Vec::new();
+    for id in 1..=MAX_OPERATIONS as u64 {
+        connection.begin(id, Kind::Other, false);
+        let mut released = released.clone();
+        let document = serde_json::json!({"sample": true});
+        let delivery = Arc::new(delivery(
+            &connection.accepted,
+            b"{\"sample\":true}".to_vec(),
+        ));
+        tasks.push(connection.workers.spawn(async move {
+            released.wait_for(|ready| *ready).await.unwrap();
+            Work::Match(id, delivery, document, revision, Vec::new())
+        }));
+    }
+    let publish = |request_id| wire::ClientFrame {
+        request_id,
+        body: Some(Input::Publish(wire::Publish {
+            json: b"{\"sample\":true}".to_vec(),
+        })),
+    };
+    connection.high_water = MAX_OPERATIONS as u64;
+    connection
+        .receive(publish(MAX_OPERATIONS as u64 + 1))
+        .unwrap();
+    assert!(matches!(replies.try_recv().unwrap().body,
+        Some(Body::RequestError(error)) if error.code() == ErrorCode::ResourceExhausted));
+
+    release.send(true).unwrap();
+    tokio::time::timeout(Duration::from_secs(5), async {
+        while tasks.iter().any(|task| !task.is_finished()) {
+            tokio::task::yield_now().await;
+        }
+    })
+    .await
+    .unwrap();
+    assert_eq!(connection.workers.len(), MAX_OPERATIONS);
+    let next_id = MAX_OPERATIONS as u64 + 2;
+    connection.receive(publish(next_id)).unwrap();
+    assert!(connection.pending.contains_key(&next_id));
+    let ack = replies.try_recv().unwrap();
+    assert!(matches!(ack.body, Some(Body::PublishAck(_))));
+    assert!((1..=MAX_OPERATIONS as u64).contains(&ack.request_id));
+    assert!(!connection.pending.contains_key(&ack.request_id));
+    assert_eq!(connection.pending.len(), MAX_OPERATIONS);
+    assert_eq!(connection.workers.len(), MAX_OPERATIONS);
 }
 
 async fn wait_deadline(deadline: Option<Instant>) {
