@@ -64,10 +64,22 @@ impl UploadStaging {
             staging.next_index = Some(index + 1);
             PartStatus::Pending
         };
-        staging
+        let required = staging
             .bytes
-            .try_reserve(data.len())
-            .map_err(|_| UploadError::ResourceExhausted)?;
+            .len()
+            .checked_add(data.len())
+            .ok_or(UploadError::ResourceExhausted)?;
+        if required > staging.bytes.capacity() {
+            // Grow geometrically as parts arrive, but never reserve beyond the
+            // declared document length simply to round up the last allocation.
+            let declared = usize::try_from(self.expected).unwrap_or(usize::MAX);
+            let capacity = staging.bytes.capacity().saturating_mul(2).max(8);
+            let target = capacity.max(required).min(declared);
+            staging
+                .bytes
+                .try_reserve_exact(target - staging.bytes.len())
+                .map_err(|_| UploadError::ResourceExhausted)?;
+        }
         staging.bytes.extend_from_slice(data);
         self.staging = Some(staging);
         Ok(status)
@@ -134,6 +146,27 @@ mod tests {
         assert_eq!(upload.document(), None);
         assert_eq!(upload.push(0, b"0", true), Ok(PartStatus::Complete));
         assert_eq!(upload.document(), Some(&b"0"[..]));
+        assert_eq!(upload.staging.as_ref().unwrap().bytes.capacity(), 1);
+    }
+
+    #[test]
+    fn geometric_growth_stops_at_the_declared_length() {
+        const PART: usize = 1024;
+        let mut upload = UploadStaging::new((32 * PART + 1) as u64).unwrap();
+        for index in 0..32 {
+            assert_eq!(
+                upload.push(index, &[b'x'; PART], false),
+                Ok(PartStatus::Pending)
+            );
+        }
+        assert_eq!(upload.staging.as_ref().unwrap().bytes.capacity(), 32 * PART);
+        assert_eq!(upload.push(32, b"!", true), Ok(PartStatus::Complete));
+        let document = upload.take_document().unwrap();
+        assert_eq!(document.capacity(), 32 * PART + 1);
+        assert_eq!(document.len(), document.capacity());
+        assert!(document[..32 * PART].iter().all(|&byte| byte == b'x'));
+        assert_eq!(document.last(), Some(&b'!'));
+        assert_eq!(upload.push(33, b"?", true), Err(UploadError::Inactive));
     }
 
     #[test]
