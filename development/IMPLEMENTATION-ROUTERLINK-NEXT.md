@@ -15,6 +15,8 @@ The coordinated cutover is integrated in the local candidate. The [migration gat
 
 The first complete live transfer series passed [10 of 12 cases on Linux](IMPLEMENTATION-NEXT-LINUX-LIVE-F-CB07709.md) and [9 of 12 on Windows](IMPLEMENTATION-NEXT-TRANSFER-WINDOWS-5A1DBE0.md); both passed the full-frame boundary checks. In the [instrumented Windows L/8 repeat](IMPLEMENTATION-NEXT-WINDOWS-L8-TCP-CAUSAL-D173C8B.md), the final part had already entered the outbound slot before the router received the publish. The client still observed a failure under the current live ordering criterion. The [Linux cleanup diagnostic](IMPLEMENTATION-NEXT-LINUX-ENDURANCE-SMALL-QUEUE.md) verified occupied router-owned buffers and queues in three forced cycles; the 100-interruption check at the selected default remains open.
 
+After the StateWrite fast path, stock runs on the same source revision (`e24fe72`) still missed the delivery budget in all four checked RWP/L cases per platform ([Windows](IMPLEMENTATION-NEXT-BENCH-RWP-WINDOWS-E24FE72.md), [Linux](IMPLEMENTATION-NEXT-BENCH-LINUX-STOCK-E24FE72.md)). The Windows 1 MiB separate run also timed out; every Linux RWP/L run exceeded the router RSS budget. The [offline StateRead Unicode shortcut](IMPLEMENTATION-NEXT-STATE-READ-UNICODE-PROOF-E4B5DF8.md) preserved validation behavior but was not adopted: it increased event-loop delay in the control and slowed fallback.
+
 ## First implementation wave
 
 - [Wire contract proposal](IMPLEMENTATION-NEXT-WIRE.md): settle message and transfer behavior before changing the IDL.
