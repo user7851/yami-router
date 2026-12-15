@@ -2,6 +2,7 @@ import asyncio
 from contextlib import aclosing, asynccontextmanager
 from decimal import Decimal
 import json
+from types import SimpleNamespace
 import unittest
 from unittest.mock import patch
 
@@ -131,6 +132,81 @@ class NextPeerTests(unittest.IsolatedAsyncioTestCase):
                 await peer.state_read([True]).result()
             self.assertEqual(failure.exception.__cause__.code(), grpc.StatusCode.RESOURCE_EXHAUSTED)
             await deliveries.aclose()
+
+    async def test_state_write_matches_legacy_frames_at_inline_and_upload_boundaries(self):
+        edits = [{"address": True, "value": ""}]
+        prefix = client.encode({"edits": edits}, ensure_ascii=False)
+        for request_id in (127, 128):
+            # At these lengths both protobuf length prefixes are four bytes.
+            overhead = 10 + (2 if request_id == 127 else 3)
+            for json_size in (CAP - overhead, CAP - overhead + 1, CAP, CAP + 1):
+                with self.subTest(request_id=request_id, json_size=json_size):
+                    peer = client.Peer("unused", "test", "", part_bytes=CAP)
+                    peer._workers = [object()]
+                    peer._next_id = request_id
+                    edits[0]["value"] = "x" * (json_size - len(prefix))
+                    data = client.encode({"edits": edits}, ensure_ascii=False)
+                    self.assertEqual(len(data), json_size)
+                    legacy = wire.ClientFrame(request_id=request_id, state_write=wire.StateWrite(json=data))
+                    inline_size = legacy.ByteSize()
+                    self.assertEqual(inline_size, json_size + overhead)
+                    multipart = inline_size > CAP
+                    if multipart:
+                        legacy.state_write.upload_bytes = len(data)
+
+                    with patch.object(wire, "StateWrite", wraps=wire.StateWrite) as constructor:
+                        ticket = peer.state_write(edits)
+                    if json_size > CAP:
+                        constructor.assert_called_once_with(upload_bytes=json_size)
+                    else:
+                        constructor.assert_called_once_with(json=data)
+                    self.assertEqual(ticket.request_id, request_id)
+                    # Mutation after submit must not change either wire representation.
+                    edits[0]["value"] = "changed"
+                    sent = []
+
+                    async def write(payload):
+                        sent.append(payload)
+                        if not multipart or len(sent) == 3:
+                            peer.closed.set()
+
+                    peer._stream = SimpleNamespace(write=write)
+                    async with asyncio.timeout(5):
+                        await peer._writer()
+
+                    self.assertEqual(sent[0], legacy.SerializeToString())
+                    if multipart:
+                        self.assertEqual(len(sent), 3)
+                        remaining = memoryview(data)
+                        for index, payload in enumerate(sent[1:]):
+                            part = client._upload_frame(request_id, index, remaining, CAP)
+                            self.assertEqual(payload, part.SerializeToString())
+                            self.assertLessEqual(len(payload), CAP)
+                            self.assertEqual(part.upload_part.last, index == 1)
+                            remaining = remaining[len(part.upload_part.data):]
+                        self.assertFalse(remaining)
+                    else:
+                        self.assertEqual(len(sent), 1)
+                        self.assertEqual(len(sent[0]), CAP)
+
+    async def test_oversized_state_write_keeps_synchronous_error_precedence(self):
+        peer = client.Peer("unused", "test", "", max_pending=1)
+        edits = [{"address": True, "value": "x" * CAP}]
+        invalid = [*edits, {"address": False, "value": float("nan")}]
+
+        with self.assertRaises(ValueError):
+            peer.state_write(invalid)
+        with self.assertRaises(client.ConnectionClosed):
+            peer.state_write(edits)
+
+        peer._workers = [object()]
+        peer.publish(None)
+        with self.assertRaises(ValueError):
+            peer.state_write(invalid)
+        with self.assertRaisesRegex(RuntimeError, "too many pending Next commands"):
+            peer.state_write(edits)
+        self.assertEqual(peer._next_id, 2)
+        self.assertEqual([request_id for request_id, _ in peer._commands], [1])
 
     async def test_uploads_round_robin_and_results_interleave_with_delivery(self):
         observed = []

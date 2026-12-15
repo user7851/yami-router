@@ -342,7 +342,8 @@ class Peer:
             raise RuntimeError("Next request IDs exhausted")
         frame.request_id = request_id
         upload = None
-        if write_data is not None and frame.ByteSize() > MAX_FRAME:
+        if write_data is not None and (frame.state_write.HasField("upload_bytes") or
+                                       frame.ByteSize() > MAX_FRAME):
             frame.state_write.upload_bytes = len(write_data)
             upload = write_data
         payload = _serialize(frame)
@@ -430,8 +431,12 @@ class Peer:
 
     def state_write(self, edits):
         data = encode({"edits": list(edits)}, ensure_ascii=False)
-        return self._submit(wire.ClientFrame(state_write=wire.StateWrite(json=data)),
-                            "result_part", write_data=data)
+        # If the JSON alone exceeds the cap, the inline envelope cannot fit.
+        if len(data) > MAX_FRAME:
+            body = wire.StateWrite(upload_bytes=len(data))
+        else:
+            body = wire.StateWrite(json=data)
+        return self._submit(wire.ClientFrame(state_write=body), "result_part", write_data=data)
 
     def state_delete(self, edits):
         body = wire.StateDelete(json=encode({"edits": list(edits)}, ensure_ascii=False))
