@@ -1,0 +1,5 @@
+# Module: find a contract-compatible stock delivery improvement
+
+- Scope is stock RWP/L delivery latency on `4462970`; live F causality, state-sharing acceptance and Linux execution are separate assignments. Read the `e24fe72` Windows/Linux stock reports and Windows tails, then selectively inspect relevant past diagnostics. No live benchmark or build in this first pass.
+- Identify the smallest untested observation or compatible change with a falsifiable prediction for state work, publish completion, and latency. Distinguish client submit/dequeue, wire/completion, server loop and decode, and client result observation. Avoid re-proposing a rejected fast path without new evidence. No change to workloads, connection topology, delivery semantics, or release thresholds.
+- Start with the worst Windows fail and one non-timeout cell. If evidence cannot distinguish two causes, specify the minimal measurements for separating them. Record findings and next step in candidate `development/RESULT-NEXT-STOCK-DELIVERY-BOTTLENECK.md`; no edits outside this result, builds, commits, or remote writes. For later build work, clean only your Rust caches.
