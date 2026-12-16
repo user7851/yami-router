@@ -25,6 +25,8 @@ Revision `4639e17` drops a rejected prepared state after releasing the owner loc
 
 - State sharing `5ad9cee`: verify [Windows formatting and tests](PLAN-NEXT-STATE-SHARING-WINDOWS.md) and [Linux paired stock evidence](PLAN-NEXT-STATE-SHARING-LINUX.md) before deciding whether to integrate the prototype.
 - [Live F delivery order](PLAN-NEXT-LIVE-F-ORDER.md): investigate the ordering failures separately from stock RWP/L performance; retain the original failures and gate criteria.
+- [Live F barrier design](RESULT-NEXT-LIVE-F-BARRIER-DESIGN.md): the current client pause is not a server-side barrier. A diagnostic-only server handoff hold could make the experiment deterministic, but it does not turn historical stock FAILs into passes or authorize production changes.
+- [Live F barrier design](RESULT-NEXT-LIVE-F-BARRIER-DESIGN.md): a diagnostic build could hold the final part at the server handoff while a real publication travels over the same Connect. The current client pause does not enforce a server-side hold. A passing diagnostic would demonstrate interleaving under a controlled hold; stock F remains open.
 - [Stock delivery diagnostic](RESULT-NEXT-STOCK-DELIVERY-DIAGNOSTIC.md): the existing runner can trace publication outcomes on Windows at 1 MiB. Its output cannot distinguish native gRPC completion from Python scheduling; the native probe has not produced runtime data. The procedure is prepared and has not been run.
 - [Final verification and cutover](PLAN-NEXT-RELEASE-VERIFICATION.md): run both full matrices and default-specific cases, verify exact-SHA artifacts and CI, then confirm and fast-forward `main`.
 

@@ -30,4 +30,19 @@ Local provenance recovery is complete enough to establish that no comparable Lin
 - Plan IDs documented by the recovered module report: shared RWP/L `#186`; paired P0 `#104` (separate RWP/L `#131` is not a substitute for the requested shared arm).
 - Gate inputs: zero errors/losses; delivery p99 ≤ `max(2 × paired P0 p99, paired P0 p99 + 5 ms)`; sampled router RSS peak minus seeded idle ≤256 MiB; report delivery/ACK latency, peak RSS, read/write delivery counts/throughput, and all errors/failures.
 - Intended evidence root, if a new run is necessary: `E:/yami-side-work/next-bench-evidence/linux-state-sharing-4462970/` with new provenance/status/raw metrics retained separately from the existing local structural-allocation evidence.
-- The private-value runner returned `values_unavailable`; no password was supplied to the script. The coordinator provided a local masked-input command for the read-only probe. No duplicate run, VM write, or cleanup has been performed pending VM-state recovery.
+
+## Matched Linux run completed
+
+- VM connection was verified with `vmssh status`: Linux `6.18.66`, `/dev/sda1`, 7.2 GiB free at start. No prior matching scratch or completed run was present. Work used only `/tmp/state-share-work`; the unrelated local untracked report was preserved.
+- Exact source archives were built independently with `cargo build --offline --locked --release -p yami-router`, Rust `1.102.0-nightly`, Python `3.14.10`, `grpcio==1.81.1`, and `protobuf==6.33.5`. The deterministic corpus manifest SHA-256 was `df73674c4eb1d020c666d8d16d2dc4caa1857b4b3ff02d30a3c1166437204615`. The Linux wheel and router ELF were hashed per cell and retained in the raw `run` row. Baseline omitted the prototype-only `result_part_bytes` bootstrap field; prototype used `result_part_bytes=1048576`. Both used fresh routers, Linux UDS, managed router-issued role credentials, seed 42, repeat 1, 1 MiB, 1000 warmup / 3000 measured publications, 30 s timed window, and the unchanged original gate.
+- Raw evidence was downloaded to `E:/yami-side-work/next-bench-evidence/linux-state-sharing-4462970/` (including per-cell `metrics.jsonl`, `setup.jsonl`, `summary.json`, `router.jsonl`, driver logs, and hashes). The scratch launcher’s pre-measurement failures are also retained in the VM scratch logs: baseline first rejected the prototype-only bootstrap field, then a corrected launch exposed the VM C++ loader path; neither was counted as a benchmark result.
+
+| Revision / cell | ACK / delivery | delivery p99 | paired P0 budget | router RSS idle → peak (Δ) | read / write | gate |
+| --- | ---: | ---: | ---: | ---: | ---: | --- |
+| baseline `4462970e`, P0 #104 | 3000 / 3000 | 10.663 ms | — | 92.09 → 92.13 MiB (0.04) | — | valid control |
+| baseline `4462970e`, shared RWP/L #186 | 3000 / 3000 | 1766.690 ms | 21.327 ms | 88.69 → 688.05 MiB (599.36) | 18 / 48 | **fail: latency + RSS** |
+| prototype `5ad9cee6`, P0 #104 | 3000 / 3000 | 4.551 ms | — | 91.14 → 91.19 MiB (0.05) | — | valid control |
+| prototype `5ad9cee6`, shared RWP/L #186 | 3000 / 3000 | 816.353 ms | 9.101 ms | 93.19 → 494.86 MiB (401.67) | 36 / 44 | **fail: latency + RSS** |
+
+All four cells had zero ACK/delivery errors, losses, unmatched deliveries, or state-operation errors. The prototype reduced the observed shared delivery p99 and RSS peak relative to baseline, but neither matched shared arm satisfies the original gate. This result does not close the stock gate or authorize integration of the state-sharing prototype. No gate thresholds were changed.
+- The obsolete private-value probe note predates the completed run. The actual run used `vmssh` only; task-owned VM scratch and Rust caches were cleaned after collection. No duplicate run, candidate source change, or push was made.
