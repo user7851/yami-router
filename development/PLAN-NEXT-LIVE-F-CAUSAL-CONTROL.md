@@ -1,0 +1,7 @@
+# Module: prepare reproducible live F causal and timeout controls
+
+Start with `RESULT-NEXT-LIVE-F-STOCK-RECOVERY.md` and the verified fixture base `a41aad991edb246abe8cfa37635ae07e6d8c654c`. Read the original fixture worktree report for harness provenance. Use an independent worktree; Windows and Linux build slots are reserved for the CQ and RSS modules, respectively.
+
+- [x] Pin the existing verified fixture and harness inputs. Implement the smallest isolated diagnostic instrumentation and harness required to apply the causal event order, selected read/generation correlation, and positive/negative assertions specified in the stock recovery report. Reuse existing behavior where possible. Isolated diagnostic commit: `e3b8fb8` in `E:/yami-side-work/next-live-f-causal-control`, based on verified fixture `a41aad991edb246abe8cfa37635ae07e6d8c654c`.
+- [x] Prepare an independent server-driven idle timeout and no-effect control on a live Connect, without client cancellation. Distinguish router idle timeout from the fixture hold deadline and the harness deadline. Preserve original fixture and historical stock results. Use only targeted source/static or already-available lightweight checks while build slots are occupied.
+- [x] Write the exact commands, required artifacts, disk needs, and success/failure assertions in `RESULT-NEXT-LIVE-F-CAUSAL-CONTROL.md`; pin isolated commit and mark completed steps here. Keep build/live validation visibly pending until run. Clean task-owned Rust cache after each future build. Linux access exclusively by `vmssh`; no pushes.

@@ -1,4 +1,7 @@
+import asyncio
+from contextlib import asynccontextmanager
 import json
+from types import SimpleNamespace
 from unittest.mock import Mock
 
 import pytest
@@ -35,6 +38,67 @@ def test_multipart_upload_uses_peer_state_write_document(monkeypatch):
     assert len(parts) > 1
     assert b"".join(parts) == canonical
     assert json.loads(b"".join(parts)) == {"edits": [{"address": path, "value": value}]}
+
+
+@pytest.mark.parametrize("delivery_first", [True, False])
+def test_snapshot_accepts_either_delivery_result_observation_order(monkeypatch, tmp_path, delivery_first):
+    payload = gate.json_bytes(gate.publication("snapshot"))
+    request = 2
+    publication_request = 3
+    first = wire.ServerFrame(request_id=request, result_part=wire.Chunk(index=0, data=b'{"results":['))
+    final = wire.ServerFrame(
+        request_id=request,
+        result_part=wire.Chunk(index=1, data=b'{"status":"ok"}]}', last=True),
+    )
+    delivery = wire.ServerFrame(
+        delivery=wire.Delivery(sender=gate.OWNER, sender_generation=7, json=payload),
+    )
+    ack = wire.ServerFrame(
+        request_id=1,
+        change_ack=wire.ChangeAck(status=wire.CHANGE_STATUS_OK),
+    )
+    publish_ack = wire.ServerFrame(
+        request_id=publication_request,
+        publish_ack=wire.PublishAck(queued=2, skipped=0),
+    )
+
+    class FakePeer:
+        generation = 7
+
+        def __init__(self):
+            self.frames = iter(([delivery, final] if delivery_first else [final, delivery]) + [publish_ack])
+
+        async def send(self, **body):
+            if "subscription_change" in body:
+                return 1
+            return request if "state_read" in body else publication_request
+
+        async def expect(self, request_id, body):
+            if body == "change_ack":
+                assert request_id == 1
+                return ack.change_ack
+            assert (request_id, body) == (request, "result_part")
+            return first.result_part
+
+        async def receive(self):
+            return next(self.frames), 0
+
+    peer = FakePeer()
+
+    @asynccontextmanager
+    async def fake_wire_peer(*args, **kwargs):
+        yield peer
+
+    async def no_wait(*args):
+        return None
+
+    monkeypatch.setattr(gate, "wire_peer", fake_wire_peer)
+    monkeypatch.setattr(gate, "wait_marker", no_wait)
+    monkeypatch.setattr(gate, "close_wire", no_wait)
+    monkeypatch.setattr(gate, "verify_read", lambda value, hashes: (value, hashes))
+
+    fixture = SimpleNamespace(path={"snapshot": True}, hashes=("A", "B"))
+    asyncio.run(gate.gated_snapshot("unused", "unused", tmp_path, fixture, 0))
 
 
 @pytest.mark.parametrize("delta", [-1, 0, 1])

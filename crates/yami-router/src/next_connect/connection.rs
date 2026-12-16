@@ -1,4 +1,4 @@
-use std::collections::{BTreeMap, VecDeque};
+use std::{collections::{BTreeMap, VecDeque}, fs::{self, File, OpenOptions}, io::{Read, Seek, SeekFrom, Write}, path::PathBuf, sync::atomic::{AtomicU64, Ordering}};
 
 use tokio::{
     task::JoinSet,
@@ -20,6 +20,9 @@ mod scheduling_tests;
 
 type Small = Arc<wire::ServerFrame>;
 const MAX_OPERATIONS: usize = 64;
+const MAX_READ_SPOOL_BYTES: u64 = 64 * 1024 * 1024;
+const MAX_ACTIVE_READ_SPOOLS: usize = 2;
+static NEXT_SPOOL: AtomicU64 = AtomicU64::new(1);
 
 pub(super) struct Connection {
     router: NextRouter,
@@ -29,6 +32,7 @@ pub(super) struct Connection {
     results: VecDeque<u64>,
     prefer_result: bool,
     workers: JoinSet<Work>,
+    active_spools: usize,
 }
 
 struct Operation {
@@ -47,10 +51,14 @@ enum Kind {
 }
 
 struct ResultParts {
-    json: Vec<u8>,
-    offset: usize,
+    spool: ReadSpool,
     index: u64,
+    offset: u64,
+    chunk: Option<wire::Chunk>,
 }
+
+struct ReadSpool { path: PathBuf, len: u64 }
+impl Drop for ReadSpool { fn drop(&mut self) { let _ = fs::remove_file(&self.path); } }
 
 #[derive(Clone)]
 struct Edit {
@@ -59,7 +67,8 @@ struct Edit {
 }
 
 enum Work {
-    Read(u64, Result<Vec<u8>, CommandError>),
+    Read(u64, Result<ReadSpool, CommandError>),
+    ReadChunk(u64, Result<wire::Chunk, ErrorCode>),
     Edit(u64, Edit, (u64, u64), EditResult),
     Change(u64, Result<PreparedChange, ErrorCode>),
     Publish(u64, Result<(Arc<wire::ServerFrame>, Value), ErrorCode>),
@@ -80,6 +89,7 @@ impl Connection {
             results: VecDeque::new(),
             prefer_result: false,
             workers: JoinSet::new(),
+            active_spools: 0,
         }
     }
 
@@ -214,12 +224,16 @@ impl Connection {
                 Ok(())
             }
             Input::StateRead(read) => {
+                if self.active_spools >= MAX_ACTIVE_READ_SPOOLS {
+                    return self.error(id, ErrorCode::ResourceExhausted);
+                }
+                self.active_spools += 1;
                 self.begin(id, Kind::Read, true);
                 let version = self.router.owner.lock().unwrap().state_version();
                 self.workers.spawn_blocking(move || {
                     Work::Read(
                         id,
-                        state_codec::read(&version.materialize().snapshot(), &read.json),
+                        read_to_spool(&version.materialize().snapshot(), &read.json),
                     )
                 });
                 Ok(())
@@ -437,13 +451,16 @@ impl Connection {
     }
 
     fn forget(&mut self, id: u64) {
-        self.pending.remove(&id);
+        if self.pending.remove(&id).is_some_and(|op| matches!(op.kind, Kind::Read)) {
+            self.active_spools = self.active_spools.saturating_sub(1);
+        }
         self.results.retain(|queued| *queued != id);
     }
 
     fn complete(&mut self, work: Work) -> Result<(), Status> {
         let id = match &work {
             Work::Read(id, _)
+            | Work::ReadChunk(id, _)
             | Work::Edit(id, ..)
             | Work::Change(id, _)
             | Work::Publish(id, _)
@@ -485,8 +502,17 @@ impl Connection {
                 Err(error) => self.failed(id, error)?,
             },
             Work::Read(_, result) => match result {
-                Ok(json) => self.ready_result(id, json),
+                Ok(spool) => self.ready_result(id, spool),
                 Err(error) => self.failed(id, command_error(error))?,
+            },
+            Work::ReadChunk(_, result) => match result {
+                Ok(chunk) => {
+                    if let Some(parts) = self.pending.get_mut(&id).and_then(|op| op.result.as_mut()) {
+                        parts.chunk = Some(chunk);
+                        self.results.push_back(id);
+                    }
+                }
+                Err(error) => self.failed(id, error)?,
             },
             Work::Edit(_, edit, revisions, result) => match result {
                 Ok((state, json)) => {
@@ -509,7 +535,10 @@ impl Connection {
                     op.deadline = None;
                     drop(owner);
                     drop(previous);
-                    self.ready_result(id, json);
+                    match spool_bytes(&json) {
+                        Ok(spool) => self.ready_result(id, spool),
+                        Err(error) => self.failed(id, command_error(error))?,
+                    }
                 }
                 Err(error) => self.failed(id, command_error(error))?,
             },
@@ -585,13 +614,27 @@ impl Connection {
         Ok(())
     }
 
-    fn ready_result(&mut self, id: u64, json: Vec<u8>) {
+    fn ready_result(&mut self, id: u64, spool: ReadSpool) {
         self.pending.get_mut(&id).unwrap().result = Some(ResultParts {
-            json,
-            offset: 0,
+            spool,
             index: 0,
+            offset: 0,
+            chunk: None,
         });
-        self.results.push_back(id);
+        self.read_chunk(id);
+    }
+
+    fn read_chunk(&mut self, id: u64) {
+        let Some(parts) = self.pending.get(&id).and_then(|op| op.result.as_ref()) else { return };
+        let path = parts.spool.path.clone();
+        let len = parts.spool.len;
+        let index = parts.index;
+        let offset = parts.offset;
+        let preferred = self.router.part_bytes;
+        self.workers.spawn_blocking(move || Work::ReadChunk(
+            id,
+            read_spool_chunk(path, len, offset, index, id, preferred),
+        ));
     }
 
     fn failed(&mut self, id: u64, error: ErrorCode) -> Result<(), Status> {
@@ -637,14 +680,17 @@ impl Connection {
             ));
         }
         let parts = op.result.as_mut().unwrap();
-        let chunk = parts.next(id, self.router.part_bytes);
+        let chunk = parts.chunk.take()?;
+        parts.offset += chunk.data.len() as u64;
+        parts.index += 1;
         if chunk.last {
-            self.pending.remove(&id);
+            self.forget(id);
         } else {
             if op.deadline.is_some() {
                 op.deadline = Some(Instant::now() + self.router.idle);
             }
             self.results.push_back(id);
+            self.read_chunk(id);
         }
         self.prefer_result = false;
         Some(frame(id, Body::ResultPart(chunk)))
@@ -735,35 +781,44 @@ async fn wait_deadline(deadline: Option<Instant>) {
     }
 }
 
-impl ResultParts {
-    fn next(&mut self, id: u64, preferred: usize) -> wire::Chunk {
-        let remaining = self.json.len() - self.offset;
-        let mut size = remaining.min(preferred);
-        if result_size(id, self.index, size, size == remaining) > FRAME_LIMIT {
-            // If a final chunk did not fit, only non-final sizes are candidates.
-            let mut fits = 1;
-            let mut upper = size - 1;
-            while fits < upper {
-                let middle = fits + (upper - fits).div_ceil(2);
-                if result_size(id, self.index, middle, false) <= FRAME_LIMIT {
-                    fits = middle;
-                } else {
-                    upper = middle - 1;
-                }
-            }
-            size = fits;
-        }
-        let end = self.offset + size;
-        let chunk = wire::Chunk {
-            index: self.index,
-            data: self.json[self.offset..end].to_vec(),
-            last: size == remaining,
-        };
-        self.index += 1;
-        self.offset = end;
-        debug_assert!(result_size(id, chunk.index, size, chunk.last) <= FRAME_LIMIT);
-        chunk
+fn read_to_spool(snapshot: &crate::shared_state::Snapshot, json: &[u8]) -> Result<ReadSpool, CommandError> {
+    let path = std::env::temp_dir().join(format!("yami-read-spool-{}", NEXT_SPOOL.fetch_add(1, Ordering::Relaxed)));
+    let mut file = OpenOptions::new().write(true).create_new(true).open(&path).map_err(|_| CommandError::ResourceExhausted)?;
+    let result = state_codec::read_into(snapshot, json, &mut file).and_then(|()| {
+        file.flush().map_err(|_| CommandError::ResourceExhausted)?;
+        let len = file.metadata().map_err(|_| CommandError::ResourceExhausted)?.len();
+        if len > MAX_READ_SPOOL_BYTES { return Err(CommandError::ResourceExhausted); }
+        Ok(ReadSpool { path: path.clone(), len })
+    });
+    if result.is_err() { let _ = fs::remove_file(&path); }
+    result
+}
+
+fn spool_bytes(json: &[u8]) -> Result<ReadSpool, CommandError> {
+    let path = std::env::temp_dir().join(format!("yami-read-spool-{}", NEXT_SPOOL.fetch_add(1, Ordering::Relaxed)));
+    let result = (|| {
+        let mut file = OpenOptions::new().write(true).create_new(true).open(&path).map_err(|_| CommandError::ResourceExhausted)?;
+        if json.len() as u64 > MAX_READ_SPOOL_BYTES { return Err(CommandError::ResourceExhausted); }
+        file.write_all(json).map_err(|_| CommandError::ResourceExhausted)?;
+        file.flush().map_err(|_| CommandError::ResourceExhausted)?;
+        Ok(ReadSpool { path: path.clone(), len: json.len() as u64 })
+    })();
+    if result.is_err() { let _ = fs::remove_file(&path); }
+    result
+}
+
+fn read_spool_chunk(path: PathBuf, len: u64, offset: u64, index: u64, id: u64, preferred: usize) -> Result<wire::Chunk, ErrorCode> {
+    let mut file = File::open(path).map_err(|_| ErrorCode::Internal)?;
+    if offset >= len { return Err(ErrorCode::Internal); }
+    file.seek(SeekFrom::Start(offset)).map_err(|_| ErrorCode::Internal)?;
+    let remaining = (len - offset) as usize;
+    let mut size = remaining.min(preferred).min(FRAME_LIMIT);
+    while size > 1 && result_size(id, index, size, size == remaining) > FRAME_LIMIT {
+        size -= 1;
     }
+    let mut data = vec![0; size];
+    file.read_exact(&mut data).map_err(|_| ErrorCode::Internal)?;
+    Ok(wire::Chunk { index, data, last: offset + size as u64 == len })
 }
 
 fn result_size(id: u64, index: u64, size: usize, last: bool) -> usize {
@@ -871,16 +926,4 @@ fn result_part_sizing_matches_prost_and_uses_the_full_budget() {
             }
         }
     }
-    let mut result = ResultParts {
-        json: vec![0; FRAME_LIMIT],
-        offset: 0,
-        index: 128,
-    };
-    let first = result.next(128, FRAME_LIMIT);
-    assert!(!first.last);
-    assert_eq!(
-        frame(128, Body::ResultPart(first)).encode_to_vec().len(),
-        FRAME_LIMIT
-    );
-    assert!(result.next(128, FRAME_LIMIT).last);
 }

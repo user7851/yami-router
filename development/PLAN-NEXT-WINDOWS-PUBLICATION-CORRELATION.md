@@ -1,0 +1,7 @@
+# Module: join Windows publication outcomes across client and router
+
+Use the Windows slot and isolated work from `RESULT-NEXT-WINDOWS-DELIVERY-OUTCOME-ATTRIBUTION.md`. The new deliverable is a verified cross-boundary identity join. Do not repeat the unjoinable rich-trace comparison. Clean base: `15a84c4575d875689d16c29ed36b3d418559350b`.
+
+- [x] Inspect the existing request and publication identities. Join client sequence to wire Publish request ID and Connect generation, then to router dispatch and recipient/Delivery markers, using existing payload identity if needed; disambiguate reconnects. Validate joins in a small live control including an unsent operation. Do not change the shipped wire contract. Verified in `E:/yami-side-work/next-windows-publication-join-20261216/control-traced-exe/`.
+- [x] Design a low-overhead sampled or in-memory join using the official runtime. Verify selection and missing records; report instrumentation overhead before attributing a tail. Run a bounded matched 1 MiB comparison only when the join works. Quantify classifications for submitted, not-sent, router-seen and delivered/timeout operations; leave genuinely unknown intervals explicit. No native CQ inference. The control is unscored and no benchmark comparison was started.
+- [x] Write `RESULT-NEXT-WINDOWS-PUBLICATION-CORRELATION.md` and mark progress here. Pin isolated revisions and raw evidence. Preserve candidate source, use E: scratch and clean task-owned Rust caches immediately after every build. No push.

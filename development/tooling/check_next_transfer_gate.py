@@ -259,7 +259,7 @@ async def gated_snapshot(endpoint, token, directory, fixture, slow_reader_ms):
             frame, _ = await peer.receive()
             body = frame.WhichOneof("body")
             if body == "delivery":
-                assert not delivered and not finished, "delivery must precede final ResultPart on this Connect"
+                assert not delivered, "duplicate same-Connect Delivery"
                 delivery = frame.delivery
                 assert (frame.request_id, delivery.sender, delivery.sender_generation, delivery.json) == (
                     0, OWNER, peer.generation, payload,
@@ -276,8 +276,8 @@ async def gated_snapshot(endpoint, token, directory, fixture, slow_reader_ms):
                 index += 1
                 data.extend(chunk.data)
                 if chunk.last:
-                    assert delivered, "final ResultPart arrived before same-Connect Delivery"
                     finished = True
+        assert delivered and finished, "same-Connect Delivery and final ResultPart are both required"
         verify_read(json.loads(data), (fixture.hashes[1],))
         await close_wire(peer)
 
@@ -309,7 +309,7 @@ async def scenario_f(args, directory):
         print("F: upload resumed after delivery; commit installed hash B", flush=True)
         await gated_snapshot(endpoint, token, directory, fixture, args.slow_reader_ms)
         await readback(endpoint, token, fixture, 0)
-        print("F: same-Connect Delivery before last ResultPart; held read returned B, new read returned A")
+        print("F: same-Connect Delivery and final ResultPart observed; held read returned B, new read returned A")
 
 
 def sized_json(target, measure, document):

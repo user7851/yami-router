@@ -1,0 +1,9 @@
+# Module: distinguish late publication from stock scheduler starvation on Windows
+
+Use the Windows build slot and an isolated checkout at `15a84c4575d875689d16c29ed36b3d418559350b`. Read `RESULT-NEXT-LIVE-F-CONTROL-REPAIR.md`, `RESULT-NEXT-LIVE-F-STOCK-RECOVERY.md`, and the original Windows causal report. The diagnostic barrier controls passed; they do not count as stock F. The timeout evidence runs seed after the error; do not treat it as a same-value before/after check unless independently verified.
+
+- [x] Pin and run a focused stock M/8 failure/control pair; add minimal read-only causal instrumentation in an isolated build only if needed. Compare final selection, handoff, publish receipt, delivery queueing and client observation with matched conditions. No forced hold in observations meant to attribute stock behavior. Preserve original observations and exact gate criteria.
+- [x] If a ready delivery can be bypassed, develop the smallest scheduler correction in isolation, verify fairness and focused regression, and repeat the targeted comparison. If publication only arrives after selection, show the precise timing constraint and document whether the unchanged gate can be met by a stock-compatible scheduling change or requires a product decision. Do not turn a diagnostic into a gate pass.
+- [x] Update checks and record provenance, raw evidence, timings and decision in `RESULT-NEXT-LIVE-F-STOCK-CAUSE.md`. Use E: scratch, clean task-owned Rust caches after every build, no Linux slot or pushes.
+
+Execution note: clean detached worktree `E:/yami-side-work/next-live-f-stock-cause-clean` at `15a84c4575d875689d16c29ed36b3d418559350b`. Focused Windows `cargo test --locked -p yami-router next_connect -- --nocapture` passed 15/15; task-owned E: Rust scratch was removed immediately afterward. Existing causal evidence localizes the M/8 FAIL to final selection/handoff preceding Publish receipt, so no isolated production correction was justified.

@@ -1,0 +1,22 @@
+﻿{
+    "marker_report":  "aeffc8d56ac6ed8dcca0e63d797133d8e3c19f01",
+    "candidate":  "d15d5e1f2bbf626b7cea7bb0c9dab863e0f55232",
+    "files":  [
+                  {
+                      "sha256":  "e82752152e2f7d26f1830b5671303d08c05b409727a11f965022952dcb723d92",
+                      "file":  "source.tar"
+                  },
+                  {
+                      "sha256":  "168ef63f8260ed8202c1c9d7702ef5cfcdac892a44b150f71d064b6f575a7334",
+                      "file":  "yami-router-windows-x86_64.zip"
+                  },
+                  {
+                      "sha256":  "dbf2a50c3b16c70c989fd3d5b07a7e61dafba7ff6d1067852de27cc90b54fa9c",
+                      "file":  "yami-0.1.1-py3-none-any.whl"
+                  },
+                  {
+                      "sha256":  "8dc03c35f93f8a6ed0dcade497cedf618162976855d12bb43f363657155996ab",
+                      "file":  "yami-router.exe"
+                  }
+              ]
+}

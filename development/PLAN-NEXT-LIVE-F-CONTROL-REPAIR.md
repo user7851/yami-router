@@ -1,0 +1,7 @@
+# Module: repair and rerun Windows Live F diagnostic controls
+
+Use the released Windows slot and an isolated checkout from `e3b8fb88bd1c7cc9234a848ac3d15aa67b7c05be`. Read `RESULT-NEXT-LIVE-F-CAUSAL-EXECUTION.md` and preserve all first-run artifacts. The selected read was ID 2 while the fixture targeted ID 3; the nominal negative and timeout modes also did not execute the intended scenarios. Treat the first runs as diagnostic setup failures, not evidence about an active barrier.
+
+- [x] Fix or prove the harness configuration for reserved read ID, actual child env, distinct positive/negative modes, matching generations and immediate fail-fast checks for missing barrier markers. Scope the server-driven idle timeout so setup completes before the intended operation; keep the test free of client Cancel until after required evidence. Prefer reusing the hashed binary if only harness corrections are needed.
+- [x] Run all three controls in fresh processes. Verify actual publication mode, causal marks and same-Connect observation, bounded hold independent of client cancellation where supported, and timeout code plus unchanged hash/no commit. Preserve raw successes and failures; isolate and pin any diagnostic corrections. Keep stock source and gate unchanged.
+- [x] Mark progress here and document commands, assertions, hashes, results and exact blockers in `RESULT-NEXT-LIVE-F-CONTROL-REPAIR.md`. Use E: scratch and clean task-owned Rust caches immediately after every build. No Linux slot or pushes.

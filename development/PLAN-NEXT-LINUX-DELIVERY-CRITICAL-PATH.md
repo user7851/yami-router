@@ -1,0 +1,7 @@
+# Module: attribute the remaining Linux RWP/L delivery tail
+
+Use the exclusive Linux slot through `vmssh`. Read `RESULT-NEXT-LINUX-ALLOCATOR-REPLICATION.md`, the migration gate, and existing Linux StateWrite, writer, and scheduler diagnostics. The allocator sensitivity was replicated; this module targets delivery latency. Preserve the clean baseline `15a84c4575d875689d16c29ed36b3d418559350b` and existing candidate edits.
+
+- [x] Reuse raw allocator and earlier Linux traces to map the publication timeline from scheduled slot to actual client send and subscriber observation. The retained diagnostic directly observes client boundaries but has no router receive/enqueue/handoff marks; the largest unresolved directly measured interval is submit-return→client gRPC write entry (447.20/464.41 ms on the ACK/Delivery slowest-12 cohorts). No cross-process clock subtraction was used; sequence IDs are the correlation keys.
+- [x] Reuse the hashed base artifacts from the allocator archive. Existing isolated instrumentation is sufficient to quantify the client-local interval; no allocator experiment was repeated and no new build/run was required in this module. The router-side attribution remains an explicit blocker.
+- [x] Write `RESULT-NEXT-LINUX-DELIVERY-CRITICAL-PATH.md` with measurements, falsifiable hypothesis, exact blocker, provenance, and retained raw data. No build occurred, so no task-owned Rust cache was created; candidate edits, host defaults, and pushes were untouched.

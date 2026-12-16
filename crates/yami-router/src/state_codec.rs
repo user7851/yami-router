@@ -1,4 +1,4 @@
-use std::borrow::Cow;
+use std::{borrow::Cow, io::Write};
 
 use serde::Serialize;
 use serde_json::{Map, Value};
@@ -69,6 +69,24 @@ pub(super) fn read(snapshot: &Snapshot, json: &[u8]) -> Result<Vec<u8>, CommandE
             .map(|address| read_one(snapshot, address))
             .collect(),
     ))
+}
+
+pub(super) fn read_into<W: Write>(
+    snapshot: &Snapshot,
+    json: &[u8],
+    output: &mut W,
+) -> Result<(), CommandError> {
+    let addresses = command_items(json, "addresses")?;
+    serde_json::to_writer(
+        &mut *output,
+        &Response {
+            results: addresses
+                .iter()
+                .map(|address| read_one(snapshot, address))
+                .collect::<Vec<_>>(),
+        },
+    )
+    .map_err(|_| CommandError::ResourceExhausted)
 }
 
 fn read_one<'a>(snapshot: &'a Snapshot, selector: &'a Value) -> ReadResult<'a> {
