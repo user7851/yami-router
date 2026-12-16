@@ -25,6 +25,7 @@ Revision `4639e17` drops a rejected prepared state after releasing the owner loc
 
 - State sharing `5ad9cee`: verify [Windows formatting and tests](PLAN-NEXT-STATE-SHARING-WINDOWS.md) and [Linux paired stock evidence](PLAN-NEXT-STATE-SHARING-LINUX.md) before deciding whether to integrate the prototype.
 - [Live F delivery order](PLAN-NEXT-LIVE-F-ORDER.md): investigate the ordering failures separately from stock RWP/L performance; retain the original failures and gate criteria.
+- [Stock delivery diagnostic](RESULT-NEXT-STOCK-DELIVERY-DIAGNOSTIC.md): the existing runner can trace publication outcomes on Windows at 1 MiB. Its output cannot distinguish native gRPC completion from Python scheduling; the native probe has not produced runtime data. The procedure is prepared and has not been run.
 - [Final verification and cutover](PLAN-NEXT-RELEASE-VERIFICATION.md): run both full matrices and default-specific cases, verify exact-SHA artifacts and CI, then confirm and fast-forward `main`.
 
 ## First implementation wave
