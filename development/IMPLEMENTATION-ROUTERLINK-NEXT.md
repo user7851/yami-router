@@ -21,6 +21,12 @@ The [StateRead part-buffer prototype](IMPLEMENTATION-NEXT-READ-RESULTPART-LINUX-
 
 Revision `4639e17` drops a rejected prepared state after releasing the owner lock and before retrying the edit. A deterministic two-edit control verified the drop, snapshot isolation and successful retry; all 54 router library tests passed. This change targets revision conflicts; its effect on benchmark RSS has not been measured.
 
+## Release recovery modules
+
+- State sharing `5ad9cee`: verify [Windows formatting and tests](PLAN-NEXT-STATE-SHARING-WINDOWS.md) and [Linux paired stock evidence](PLAN-NEXT-STATE-SHARING-LINUX.md) before deciding whether to integrate the prototype.
+- [Live F delivery order](PLAN-NEXT-LIVE-F-ORDER.md): investigate the ordering failures separately from stock RWP/L performance; retain the original failures and gate criteria.
+- [Final verification and cutover](PLAN-NEXT-RELEASE-VERIFICATION.md): run both full matrices and default-specific cases, verify exact-SHA artifacts and CI, then confirm and fast-forward `main`.
+
 ## First implementation wave
 
 - [Wire contract proposal](IMPLEMENTATION-NEXT-WIRE.md): settle message and transfer behavior before changing the IDL.
