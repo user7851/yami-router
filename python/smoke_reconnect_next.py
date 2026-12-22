@@ -10,7 +10,7 @@ from yami._worker_next import peer_from_env
 
 from smoke_next_common import (change, channel, denied, expect_delivery, expect_value, owner,
                                publish, run_smoke, state, wait_file, wait_presence, write)
-from smoke_router import read_journal
+from smoke_next_boundary import read_journal
 
 
 OLD = "reconnect.old"

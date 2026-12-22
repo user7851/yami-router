@@ -3,8 +3,8 @@
 import json
 import sys
 
-from smoke_first_turn import Demo, EXAMPLES, launch_demo, smoke as check_profiles
 from smoke_next_common import next_cli_command, run_smoke
+from smoke_next_demo import Demo, EXAMPLES, check_profiles, launch_demo
 
 
 class NextDemo(Demo):
@@ -35,7 +35,7 @@ def launch(router, profile):
 async def smoke(router, _directory):
     # Pausing the Next tools process also pauses catalog calls, before any
     # invoke handoff. Exercise deterministic post-handoff timeout in exchange.
-    await check_profiles(router, start=launch, full_profile="full", v1_call_journal=False)
+    await check_profiles(router, start=launch)
 
 
 if __name__ == "__main__":

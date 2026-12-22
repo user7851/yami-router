@@ -101,7 +101,7 @@ try {
     $installed = Join-Path $venv 'Scripts/python.exe'
     Invoke-Checked $installed @('-I', '-B', '-m', 'pip', 'install', "${Wheel}[tools]", 'pytest')
 
-    foreach ($script in ($smokes + @('smoke_next_common.py', 'smoke_router.py', 'smoke_first_turn.py'))) {
+    foreach ($script in ($smokes + @('smoke_next_common.py', 'smoke_next_boundary.py', 'smoke_next_demo.py'))) {
         Copy-Item -LiteralPath (Join-Path $source "python/$script") -Destination $run
     }
     Copy-Item -LiteralPath (Join-Path $source 'python/examples') -Destination $run -Recurse

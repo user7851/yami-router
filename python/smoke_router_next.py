@@ -11,7 +11,7 @@ from yami._worker_next import peer_from_env
 
 from smoke_next_common import (change, channel, denied, expect_delivery, expect_value, next_cli_command, owner,
                                publish, run_smoke, wait_presence, write)
-from smoke_router import abrupt_exit, check_exchange_journal, wait_restart_exhausted, windows_owner_exit
+from smoke_next_boundary import abrupt_exit, check_exchange_journal, wait_restart_exhausted, windows_owner_exit
 
 
 SCRIPT = str(Path(__file__).resolve())

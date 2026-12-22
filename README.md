@@ -1,4 +1,4 @@
-# Yami Router
+# Yami Router 0.2.5
 
 Yami Router connects trusted local processes on Linux and Windows. Each router instance belongs to the application that starts it.
 
