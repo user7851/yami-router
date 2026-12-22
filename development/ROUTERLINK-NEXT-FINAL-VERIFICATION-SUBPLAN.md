@@ -3,8 +3,9 @@
 Build on the archived Windows and NixOS packaging evidence from `36a670f`; practical transfer verification is separate. Record command-level evidence and classify any uncovered cases without duplicating checks that already establish the same behavior for unchanged inputs.
 
 - [x] Regenerate Python bindings with the documented pinned generator from a clean checkout. Compare Git blob contents after normal checkout normalization and inspect any semantic difference. If documentation or generated output is wrong, make the smallest reproducible correction and verify the installed client's wire tests.
-- [x] Complete the local standalone Python profile on both platforms, including MCP, launcher behavior and negative-v1 checks. Establish a repeatable Windows console check and report headful access limitations. Reuse existing current-checkout test/smoke coverage where it verifies the same behavior.
-- [x] Establish release-build compatibility on Ubuntu 24.04 or a faithful equivalent where available locally. If there is no usable equivalent, retain NixOS results and delineate the exact Ubuntu work required on an authorized runner. Do not publish a tag to obtain preflight runs.
+- [x] Complete the Windows standalone Python profile, including MCP, the launcher smokes and the client-side negative-v1 test. Record the dedicated console procedure and its historical evidence.
+- [x] Complete the Ubuntu standalone profile and validate the Ubuntu release build and archive on an authorized runner. Both passed on `6f9c9c5`; see the [migration plan](ROUTERLINK-NEXT-MIGRATION-PLAN.md) for run links.
+- [x] Verify the candidate in a dedicated headful Windows console. The [separate live console verification](IMPLEMENTATION-ROUTERLINK-NEXT-SIGNOFF-RESULT.md#windows-console-evidence) passed on `aa65a4c`; subsequent candidate changes are limited to CI, tests and documentation.
 - [x] Record the candidate SHA, changed verification inputs and remaining exact-SHA Actions/runner requirements. Commit findings and any necessary fixes in an isolated worktree, integrate them into local `main`, verify integration, and remove the working branch and task-owned build caches.
 
 Use local and public read-only resources. Remote staging, dispatch, pushes, tags and publication require separate authorization.
@@ -52,4 +53,4 @@ The exact authorized Ubuntu 24.04 runner work still required is the already docu
 
 ### Remaining exact-SHA requirements
 
-This local record changes no verification inputs and makes no release-signoff claim. Exact-SHA GitHub Actions Linux (`ubuntu-24.04`) and Windows (`windows-2025`) standalone successes are still required; each must record the actual head/checkout SHA, run ID, conclusion, and artifacts. The full transfer/default matrix, live-F cases, boundary/endurance checks, and release archive/publisher gates remain separate acceptance requirements from the controlling preflight. No remote auth, dispatch, push, tag, publication, or network publisher call was performed.
+This historical local run did not change the verification inputs or by itself establish release sign-off. The [migration plan](ROUTERLINK-NEXT-MIGRATION-PLAN.md) records the subsequent exact-SHA Linux and Windows Actions successes, practical transfer evidence and archive checks, with the [current release procedure](PLAN-NEXT-RELEASE-VERIFICATION.md).

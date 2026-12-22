@@ -2,6 +2,8 @@
 
 Status: audit complete; release sign-off **not established**.
 
+This is a historical record for `15a84c4`. Its full-matrix budgets and delivery-before-final rule reflect the criteria used then. For 0.2.5 acceptance, use the [current candidate verification procedure](PLAN-NEXT-RELEASE-VERIFICATION.md).
+
 ## Identity and scope
 
 - Candidate worktree: `E:/yami-side-work/next-cutover-candidate-c1ef066`.
