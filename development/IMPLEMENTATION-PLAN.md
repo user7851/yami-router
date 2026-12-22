@@ -1,6 +1,8 @@
-# План реализации Yami Router
+# Исторический план реализации Yami Router v0.1.1
 
-База: опубликованный коммит `8704879`. Активный профиль — самостоятельный локальный RouterLink: [спецификация](router-platform-specification.md), [wire-контракт](protocol/router_link.proto), [руководство модуля](../MODULE-GUIDE.md). Локальные планы Router/Core относятся к прежнему профилю. Старый `router_module.proto` не задаёт поведение RouterLink.
+Актуальный план 0.2.5: [standalone RouterLink Next v2](IMPLEMENTATION-ROUTERLINK-NEXT.md).
+
+База этого исторического плана — опубликованный коммит `8704879`: [спецификация v1](https://github.com/user7851/yami-router/blob/8704879dee05ae6dc4df9a470da8c3212d228cb2/development/router-platform-specification.md), [wire-контракт v1](https://github.com/user7851/yami-router/blob/8704879dee05ae6dc4df9a470da8c3212d228cb2/development/protocol/router_link.proto) и [руководство модуля v1](https://github.com/user7851/yami-router/blob/8704879dee05ae6dc4df9a470da8c3212d228cb2/MODULE-GUIDE.md).
 
 В текущую базу уже вошли тесты отказа записи диагностического журнала, коррелированного отклонения неправильного размера `Publish` и проверка клиента в Linux CI. Не переносить их дублями из локальных веток.
 

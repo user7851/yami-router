@@ -1,5 +1,7 @@
 # RouterLink replacement: implementation and migration plan
 
+**Status for Yami Router 0.2.5: started, in progress.** The standalone cutover and Windows source checks are complete. Cross-platform acceptance and release packaging remain open.
+
 Implement the [next RouterLink contract](protocol/routerlink-next.md) on the standalone router. The v1 documents and release tags remain references for the released implementation; the replacement does not need a v1 compatibility layer.
 
 1. **Specify the new wire contract.** Settle the open details in the contract and define publication, subscription add/remove/replace, and state read/write/delete. Specify errors, per-edit results, request correlation, multipart completion and interruption, and the 8 MiB boundary. Revise the protocol IDL and regenerate client bindings once the wire shape is agreed.
@@ -11,7 +13,13 @@ Implement the [next RouterLink contract](protocol/routerlink-next.md) on the sta
 
 ## Verification status
 
-The coordinated cutover is integrated in the local candidate. The old paired latency/RSS thresholds are retained as diagnostic evidence, not as hardware-independent blockers. Practical readiness is defined in [the migration gate](IMPLEMENTATION-NEXT-MIGRATION-GATE.md): correct delivery, coherent snapshots, usable 2 MiB context and text notes, correct abort/commit, and no unbounded accumulation. Exact release-artifact and smoke verification remain the final packaging checks. The 64 KiB setting is provisional.
+- [x] Integrate the v2 wire, state, routing and multipart I/O into the standalone router, and switch the Python client and launcher to v2.
+- [x] Verify the 0.2.5 source checkpoint `18af9cc` on Windows: 54 Rust tests, 105 Python tests, 59 subtests, and all three Next smoke checks passed.
+- [ ] Run the Linux build, tests, and Next smoke checks against the same source checkpoint used for Windows acceptance.
+- [ ] Verify the practical transfer cases on both platforms at the provisional 64 KiB setting, including snapshot integrity, abort/commit, small-message delivery without loss or timeout, and bounded cleanup.
+- [ ] Verify the release artifacts and run smoke checks against the installed wheel and packaged router on both platforms before publishing the release.
+
+Practical readiness is defined in [the migration gate](IMPLEMENTATION-NEXT-MIGRATION-GATE.md). The paired latency and RSS results below are historical diagnostics from earlier revisions.
 
 The first complete live transfer series passed [10 of 12 cases on Linux](IMPLEMENTATION-NEXT-LINUX-LIVE-F-CB07709.md) and [9 of 12 on Windows](IMPLEMENTATION-NEXT-TRANSFER-WINDOWS-5A1DBE0.md); both passed the full-frame boundary checks. In the [instrumented Windows L/8 repeat](IMPLEMENTATION-NEXT-WINDOWS-L8-TCP-CAUSAL-D173C8B.md), the final part had already entered the outbound slot before the router received the publish. The client still observed a failure under the current live ordering criterion. The [Linux cleanup diagnostic](IMPLEMENTATION-NEXT-LINUX-ENDURANCE-SMALL-QUEUE.md) verified occupied router-owned buffers and queues in three forced cycles; the 100-interruption check at the selected default remains open.
 
@@ -32,7 +40,7 @@ Revision `4639e17` drops a rejected prepared state after releasing the owner loc
 - Windows latency: the [stock 1 MiB pair](RESULT-NEXT-WINDOWS-STOCK-1MIB-GATE.md) at `15a84c4` delivered all 3,000 publications, but shared RWP/L p99 was 834.03 ms against a paired 31.78 ms budget. RSS growth was 84.50 MiB. The [shared-Connect diagnostic](RESULT-NEXT-WINDOWS-PUBLICATION-BOUNDARIES.md) validated the identity join but captured no timeouts in its traced arm. Native CQ timing is still missing; the [compact-build decision](RESULT-NEXT-WINDOWS-CQ-COMPACT-BUILD.md) records transfer requirements for the diagnostic wheel.
 - Live F: the [migration gate](IMPLEMENTATION-NEXT-MIGRATION-GATE.md) now allows delivery either before or after the final read part. Delivery without loss or timeout and snapshot integrity still need verification. The [historical Windows M/8 failure](RESULT-NEXT-LIVE-F-STOCK-REPRODUCTION.md) is preserved as evidence under the former order rule; it does not establish a failure or pass under the updated criterion.
 - [Stock delivery diagnostic](RESULT-NEXT-STOCK-DELIVERY-DIAGNOSTIC.md): the existing runner can trace publication outcomes on Windows at 1 MiB. Its output cannot distinguish native gRPC completion from Python scheduling; the native probe has not produced runtime data. The procedure is prepared and has not been run.
-- [Final verification and cutover](PLAN-NEXT-RELEASE-VERIFICATION.md): run the practical default-specific cases, verify exact-SHA artifacts and CI, then confirm and fast-forward `main`. The full matrices remain optional diagnostic evidence. The [release evidence and CI preflight](RESULT-NEXT-RELEASE-EVIDENCE-PREFLIGHT.md) maps the checks and staging requirements.
+- [Release verification procedure](PLAN-NEXT-RELEASE-VERIFICATION.md): use the practical default-specific cases and exact-SHA artifact checks for the remaining acceptance work. The [release evidence and CI preflight](RESULT-NEXT-RELEASE-EVIDENCE-PREFLIGHT.md) maps the checks and staging requirements.
 
 ## First implementation wave
 

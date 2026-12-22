@@ -26,4 +26,4 @@ With Python 3.11+ in an active virtual environment, run `python -m pip install .
 - [Canonical Next module guide](MODULE-GUIDE.md): configure a module, run a demo, or write your own worker and host.
 - [Next IDL](development/protocol/router_link_next.proto) and [wire reference](development/protocol/routerlink-next-reference.md): generate bindings and implement a client.
 - [Platform specification](development/router-platform-specification.md): Linux UDS, Windows loopback, bootstrap and process lifetime.
-- [Python package](python/README.md) and [cutover plan](development/IMPLEMENTATION-NEXT-CUTOVER.md).
+- [Python package](python/README.md) and [standalone implementation plan — in progress](development/IMPLEMENTATION-ROUTERLINK-NEXT.md).
