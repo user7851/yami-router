@@ -2,7 +2,7 @@
 
 This is the canonical guide for integrating modules and hosts with the standalone RouterLink Next (v2) candidate. The candidate's production listener serves v2 only. Use the executable and Python package from the same revision. The examples use the explicit Next Python entry points available before the coordinated switch of the default Python API.
 
-For other languages, generate bindings from [`router_link_next.proto`](development/protocol/router_link_next.proto) and follow the [wire reference](development/protocol/routerlink-next-reference.md). The release workflow stages `MODULE-GUIDE.md`, `router_link_next.proto` and `routerlink-next-reference.md` together; in a flat artifact directory, the IDL and reference are beside this guide. For the already released v1 protocol, see the [v0.1.1 module guide](https://github.com/user7851/yami-router/blob/8704879dee05ae6dc4df9a470da8c3212d228cb2/MODULE-GUIDE.md). The historical embedded `router_module.proto` is a separate protocol.
+For other languages, generate bindings from [`router_link_next.proto`](development/protocol/router_link_next.proto) and follow the [wire reference](development/protocol/routerlink-next-reference.md). The release workflow stages `MODULE-GUIDE.md`, `router_link_next.proto` and `routerlink-next-reference.md` together; in a flat artifact directory, the IDL and reference are beside this guide. For the already released v1 protocol, see the [v0.1.1 module guide](https://github.com/user7851/yami-router/blob/8704879dee05ae6dc4df9a470da8c3212d228cb2/MODULE-GUIDE.md).
 
 ## Install and select a profile
 

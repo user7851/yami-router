@@ -1,6 +1,0 @@
-/target/
-/fuzz/target/
-/fuzz/artifacts/
-/fuzz/corpus/*
-!/fuzz/corpus/compile_validate/
-!/fuzz/corpus/compile_validate/valid-null

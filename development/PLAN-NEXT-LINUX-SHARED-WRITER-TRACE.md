@@ -1,0 +1,7 @@
+# Module: execute the Linux shared-writer attribution diagnostic
+
+Use the exclusive Linux slot via `vmssh`. Start from `RESULT-NEXT-LINUX-DELIVERY-CRITICAL-PATH.md` and clean `15a84c4575d875689d16c29ed36b3d418559350b`. This plan explicitly authorizes isolated instrumentation and a fresh matched run; the historical trace is a starting point, not the deliverable.
+
+- [x] Instrumented the isolated client shared-Connect writer for publication/request ID, upload request/part, command selection, gRPC write entry/future completion/resume, and event-loop ticks. The client uses correlated monotonic intervals. Router receive/enqueue/handoff marks were not added; that remains the explicit cross-process attribution gap.
+- [x] Ran the fresh paired diagnostic at explicit 1 MiB with unchanged corpus, schedule, seed, and state validation: P0/S separate and shared RWP/L, 400 warmup plus 1,600 timed operations each. Both completed with zero errors, zero omitted trace events, and clean router shutdown. Slowest-1% target means: upload pending 174.825 ms ACK / 147.945 ms Delivery; publish pending 292.755 ms / 348.060 ms; no-write 56.116 ms / 77.619 ms.
+- [x] Wrote `RESULT-NEXT-LINUX-SHARED-WRITER-TRACE.md`, retained raw traces/manifests/hashes outside `target`, and removed task-owned Rust `target`/temporary build directories immediately after the build. No candidate edits, system changes, or pushes.

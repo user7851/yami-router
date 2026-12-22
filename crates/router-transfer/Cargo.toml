@@ -1,9 +1,0 @@
-[package]
-name = "router-transfer"
-version = "0.1.0"
-edition = "2024"
-rust-version = "1.85"
-
-[dependencies]
-router-core = { path = "../router-core" }
-sha2 = "0.10"

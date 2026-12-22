@@ -2,7 +2,6 @@ from pathlib import Path
 import unittest
 
 from yami import router_link_next_pb2 as wire
-from yami import router_link_pb2 as v1
 
 
 MAX_FRAME = 8 * 1024 * 1024
@@ -10,10 +9,9 @@ GOLDEN = Path(__file__).resolve().parents[2] / "development/protocol/router_link
 
 
 class RouterLinkNextWireTests(unittest.TestCase):
-    def test_parallel_service_and_enum_numbers(self):
+    def test_v2_service_and_enum_numbers(self):
         service = wire.DESCRIPTOR.services_by_name["RouterLink"]
         connect = service.methods_by_name["Connect"]
-        self.assertEqual(v1.DESCRIPTOR.package, "yami.router.v1")
         self.assertEqual(service.full_name, "yami.router.v2.RouterLink")
         self.assertTrue(connect.client_streaming and connect.server_streaming)
         self.assertEqual(connect.input_type, wire.ClientFrame.DESCRIPTOR)

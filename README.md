@@ -2,8 +2,6 @@
 
 Yami Router connects trusted local processes on Linux and Windows. Each router instance belongs to the application that starts it.
 
-This repository also includes the in-process Rust Router/Core, exposed to Python through `router_native` over `ModuleLink`. See the [native build instructions](python/README.md) and [integration plan](development/ROUTERLINK-NEXT-MIGRATION-PLAN.md). It uses a different protocol from the standalone listener below.
-
 The standalone candidate serves **RouterLink Next (v2)** on its production listener, with no v1 fallback. It routes JSON publications by nested addresses, supports request/reply calls pinned to a peer generation, and provides one volatile shared JSON tree. Clients read and edit state explicitly. Multipart state transfers can span frames; each complete protobuf envelope is limited to 8 MiB.
 
 For the already released RouterLink v1, use the [v0.1.1 release archives](https://github.com/user7851/yami-router/releases/tag/v0.1.1) and the [v0.1.1 module guide](https://github.com/user7851/yami-router/blob/8704879dee05ae6dc4df9a470da8c3212d228cb2/MODULE-GUIDE.md). The instructions below are for building the Next candidate from source.

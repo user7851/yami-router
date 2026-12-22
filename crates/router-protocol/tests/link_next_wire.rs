@@ -39,14 +39,10 @@ fn assert_golden<M: Message + Default + PartialEq + std::fmt::Debug>(name: &str,
 }
 
 #[test]
-fn router_link_has_a_separate_v2_service() {
-    use router_protocol::{link, link_next};
+fn router_link_exposes_the_v2_service() {
+    use router_protocol::link_next;
     use tonic::server::NamedService;
 
-    assert_eq!(
-        link::router_link_server::RouterLinkServer::<()>::NAME,
-        "yami.router.v1.RouterLink"
-    );
     assert_eq!(
         link_next::router_link_server::RouterLinkServer::<()>::NAME,
         "yami.router.v2.RouterLink"

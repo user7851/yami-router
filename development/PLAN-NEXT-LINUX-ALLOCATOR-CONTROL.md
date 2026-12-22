@@ -1,0 +1,9 @@
+# Module: isolate allocator retention in the matched Linux workload
+
+Read `RESULT-NEXT-LINUX-RSS-ATTRIBUTION.md` and `RESULT-NEXT-LINUX-READ-SPOOL-BENCHMARK.md`. The spool made both scored metrics worse in the observed pair. Use the retained exact-base ELF, runtime/corpus and driver (verify hashes); no new Rust code is needed to establish the first control. Exclusive Linux slot via `vmssh`.
+
+- [x] Verify the binary actually uses the allocator under test and audit prior Linux RSS experiments to avoid duplicating a completed control. Choose one bounded, reversible allocator startup configuration (for example a measured glibc arena limit if applicable). Record the hypothesis, expected RSS/time tradeoff, and original defaults. Keep it diagnostic-only, not a release prescription.
+- [x] Audit/resume the exclusive `vmssh` slot. `vmssh status` succeeded on Linux 6.18.66; no router, driver, Cargo/rustc process, benchmark socket, or task-owned `yr.*` scratch survived. The held evidence directory contains raw outputs and manifests but not the ELF, wheel, corpus, or venv required to stage another process-only control. A rebuild would create new artifacts/provenance and is outside this resumed slot, so no duplicate or speculative run was made.
+- [x] Record result and defensible next action in `RESULT-NEXT-LINUX-ALLOCATOR-CONTROL.md`; preserve raw evidence, clean only task-owned scratch and Rust caches after each build. No pushes.
+
+Resume result: the previously held `glibc.malloc.arena_max=1` slice is already documented as an invalid matched control: the constrained arm disconnected during warmup (`649 ACK`, `717 delivery`, `8 reads`, `10 writes`) while default completed a different amount of work. The next independent setting (`glibc.malloc.tcache_count=0`) was not launched because exact runnable artifacts were absent from both the evidence directory and VM. The rejected ReadSpool work was not repeated.
