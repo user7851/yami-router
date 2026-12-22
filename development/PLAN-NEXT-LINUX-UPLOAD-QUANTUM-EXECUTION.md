@@ -1,7 +1,0 @@
-# Module: execute the Linux upload-only A/B using a pinned common executable
-
-Read `RESULT-NEXT-LINUX-UPLOAD-QUANTUM-CONTROL.md` and `RESULT-NEXT-LINUX-ALLOCATOR-REBUILD.md`. Use exclusive Linux via `vmssh`, local staging on E:. The old writer-trace ELF hash is not a requirement for a new A/B: use the same verified executable across both fresh arms. First verify/extract the already archived clean-base `15a84c4575d875689d16c29ed36b3d418559350b` ELF from the allocator evidence, SHA-256 `372c92ddf92c818318d81b342199b5f24a25ff1aab326af9e48f557f567b46ad`. If genuinely unavailable or incompatible, a locked clean-base rebuild is explicitly within scope. Record new provenance instead of relabeling it as the historical writer probe.
-
-- [x] Stage one hashed executable/runtime/corpus; verify explicit server read-result setting of 1 MiB. Use an isolated client harness to vary only `Peer._part_bytes` for upload, 1 MiB vs 256 KiB; verify this does not change other wire settings or the schedule and demonstrate actual upload frame envelopes.
-- [x] Execute the fresh diagnostic A/B with retained raw state work, byte/frame totals, publication queue wait, errors/losses and delivery p99. Verify fixed input equivalence and report discrepancies. Avoid substituting another evidence audit for the live run; if blocked, record exact failing commands and preserve durable progress.
-- [x] Mark progress and write `RESULT-NEXT-LINUX-UPLOAD-QUANTUM-EXECUTION.md`. Preserve candidate and host settings; clean task-owned Rust caches immediately after every build; no push.

@@ -1,6 +1,6 @@
 # router-config (`startup_config`)
 
-This crate belongs to the [historical embedded profile](../../development/protocol/README.md), not the standalone Yami Router.
+This crate belongs to the [historical native profile](../../development/ARCHITECTURE-TRANSITION.md).
 
 The workspace crate resolves startup configuration and admits Ready module generations using `router-core`. Callers pass ordered sources, typed CLI changes, provenance, and explicit environment mappings. The crate does not discover files, read the process environment, resolve secrets, or implement process and network I/O. The generic `start_serving` function delegates preflight, connection and cleanup to a caller-supplied adapter.
 

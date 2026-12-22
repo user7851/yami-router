@@ -1,7 +1,0 @@
-# Module: close stock live F ordering and fixture gaps
-
-Base: `15a84c4575d875689d16c29ed36b3d418559350b`. Read `PLAN-NEXT-LIVE-F-ORDER.md`, `RESULT-NEXT-LIVE-F-BARRIER-DESIGN.md`, `RESULT-NEXT-LIVE-F-FIXTURE-VERIFY.md`, the migration gate and historical failures. Use an isolated worktree for any edits; start with source/evidence and test preparation while the OS build slots are occupied.
-
-- [x] Reconcile each observed failure category with the existing gate, runtime handoff and client actions. Keep historical failures and criteria unchanged. Explicitly distinguish controlled interleaving, late publication and observed overtake failure.
-- [x] Prepare the smallest defensible stock implementation or harness correction if evidence justifies it, plus focused regression/control coverage. Address how to verify server timeout/abort independently of the already proven cancellation control. If the requirement cannot be enforced under existing semantics, demonstrate the precise constraint and produce a falsifiable next experiment instead of weakening the gate.
-- [x] Pin a runnable isolated revision and validation procedure. Do not start heavy builds or stock workloads during the concurrent Windows/Linux modules; document those remaining verification steps. Write `RESULT-NEXT-LIVE-F-STOCK-RECOVERY.md` and mark completed steps here. When a build is later run, clean task-owned Rust caches after each build. Linux work must use `vmssh`; no remote writes.

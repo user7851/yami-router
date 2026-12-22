@@ -1,7 +1,0 @@
-# Module: execute Live F causal and timeout controls on Windows
-
-Use the released Windows build slot and the isolated diagnostic worktree `E:/yami-side-work/next-live-f-causal-control` at `e3b8fb8`. `RESULT-NEXT-LIVE-F-CAUSAL-CONTROL.md` records the commands, expected causal order and acceptance limits. Linux remains assigned elsewhere.
-
-- [x] Verify the isolated checkout, Python/toolchain, available E: build space, corpus/hash provenance and exact request IDs. Keep scratch on E: and use existing verified corpus or toolchain artifacts when possible. Start a feature-enabled build only if the measured disk budget fits. After the build, preserve the hashed binary outside the cache and clean task-owned Rust cache before running the controls.
-- [x] Execute positive and no-publication M/8 and independent server idle-timeout controls. Compare server/client JSONL and hash assertions; explicitly report whether the no-publication run verifies actual bounded server behavior or only a harness observation. If a diagnostic correction is needed, isolate it and record the new commit; preserve failed attempts. Keep stock release results and gate criteria intact.
-- [x] Record exact artifact hashes, commands, causal observations, pass/fail results and cleanup in `RESULT-NEXT-LIVE-F-CAUSAL-EXECUTION.md`; mark completed points here. No pushes. Use no build slots other than the assigned Windows slot.

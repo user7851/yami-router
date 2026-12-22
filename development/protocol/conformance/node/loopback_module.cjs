@@ -24,10 +24,12 @@ const { values, positionals } = parseArgs({
   options: { "offer-items": { type: "boolean" }, "select-items": { type: "boolean" } },
   allowPositionals: true,
 });
-const [outputMode = "unary", sequenceError] = positionals;
+const [outputMode = "unary", scenario] = positionals;
 if (!["unary", "events", "items"].includes(outputMode) || positionals.length > 2) {
   throw new Error(`unsupported fixture mode: ${outputMode}`);
 }
+const disconnectAfterDispatch = scenario === "disconnect-after-dispatch";
+const sequenceError = disconnectAfterDispatch ? undefined : scenario;
 const invalidSequences = { gap: 10, duplicate: 8, "out-of-order": 7 };
 if (sequenceError !== undefined &&
     (outputMode === "unary" || !Object.hasOwn(invalidSequences, sequenceError))) {
@@ -117,6 +119,7 @@ function validInvocation(call) {
 const observed = {
   connections: 0, handshake_received: false, invocations: 0, invocation_ids: {}, disconnected: false,
 };
+if (disconnectAfterDispatch) observed.side_effects = 0;
 const utf8 = new TextDecoder("utf-8", { fatal: true });
 
 function jsonPayload(data, schema = outputSchema) {
@@ -197,6 +200,13 @@ function connect(stream) {
     }
 
     observed.invocation_ids[input.query] = invocation.invocation_id.value;
+    if (disconnectAfterDispatch) {
+      observed.side_effects++;
+      // The peer has observed and applied the invocation exactly once. Close the
+      // transport before a terminal; no retry/replay is requested by this peer.
+      stream.end();
+      return;
+    }
     // In the two-call scenarios, neither call produces output until both have arrived.
     if (Object.keys(observed.invocation_ids).length !== expectedQueries.length) return;
 

@@ -147,4 +147,17 @@ mod tests {
         assert_eq!(updates.recv().await, Ok(update));
         assert_eq!(updates.recv().await, Err(RouteUpdateError::Overflow));
     }
+
+    #[tokio::test]
+    async fn finish_preserves_queued_prefix_before_stable_end_reason() {
+        let update = InvocationUpdate::Accepted(InvocationId::new("parent").unwrap());
+        let (sink, mut updates) = UpdateSink::channel(RouteUpdateLimits::new(1, 1024).unwrap());
+
+        let sink = sink.publish(update.clone()).unwrap();
+        sink.finish(RouteUpdateError::Closed);
+
+        assert_eq!(updates.recv().await, Ok(update));
+        assert_eq!(updates.recv().await, Err(RouteUpdateError::Closed));
+        assert_eq!(updates.recv().await, Err(RouteUpdateError::Closed));
+    }
 }

@@ -1,5 +1,0 @@
-# Module: prepare a bounded Windows stock latency diagnostic
-
-- Start with `RESULT-NEXT-STOCK-DELIVERY-BOTTLENECK.md` and `IMPLEMENTATION-NEXT-BENCH-RWP-NATIVE-WINDOWS.md`. The earlier native grpcio wheel build was stopped at high cost; first check whether the documented official-wheel diagnostic was already run and with what evidence. Prefer a small, reversible diagnostic on the official wheel if it can distinguish a useful next decision; state what it cannot prove about native CQ.
-- Prepare or validate the run procedure in isolated scratch, without modifying the candidate or starting builds, routers or live workloads. The Windows host is reserved for live F; the Linux VM is reserved for the state-sharing A/B. Keep stock schedules, connection roles, limits, payload and correctness checks intact. Identify runner inputs, expected raw output and what would count as matched completed state work.
-- Record the precise procedure or blocker in candidate `development/RESULT-NEXT-STOCK-DELIVERY-DIAGNOSTIC.md`. No remote writes or Rust builds in this phase; subsequent Rust builds must remove their task-owned cache.

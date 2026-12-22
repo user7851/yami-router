@@ -1,20 +1,75 @@
-# Yami Router Python client
+# Python CLI и модули Yami
 
-Install from the checkout root with `python -m pip install .` on Python 3.11 or newer (`python -m pip install '.[tools]'` for the MCP demo). Build the [standalone executable](../README.md#build-from-source) from the same checkout.
+Встраиваемый Router/Core (`router_native`, протокол `ModuleLink`) собирается отдельно от CLI и демона Yami. Из корня репозитория:
 
-The standalone `yami` command, `python -m yami.cli`, `yami.cli.launch` and `yami.client.Peer` use RouterLink Next. Use a router binary and Python package from the same revision. See the [Next module guide](../MODULE-GUIDE.md) for examples and lifecycle rules. The [released v1 guide](https://github.com/user7851/yami-router/blob/8704879dee05ae6dc4df9a470da8c3212d228cb2/MODULE-GUIDE.md) is for the historical standalone profile. The embedded `router_native` profile uses a [different protocol](../development/protocol/README.md).
+```sh
+cd python
+python -m maturin build --release --locked --offline --out ../wheels
+```
 
-## Test the standalone profile
+Установите полученный `router_native` wheel в отдельное окружение. Исходная директория `python/router_native` содержит Python API, но не скомпилированное расширение; проверяйте установленный пакет без `PYTHONPATH=python`. См. [план интеграции](../development/ROUTERLINK-NEXT-MIGRATION-PLAN.md) и [проверки ModuleLink](../development/protocol/conformance/README.md).
 
-Use the standalone test list in [Linux CI](../.github/workflows/linux-ci.yml) or [Windows CI](../.github/workflows/windows-ci.yml). `test_native_smoke.py`, `test_startup_config.py`, `test_diagnostics.py`, and the `examples/run_routed_smoke.py` and `examples/run_scripted_smoke.py` scripts exercise the separate `router_native` profile, which is not included in the `yami` wheel. Running all of `python/tests` against only that wheel is not a standalone test command.
+Linux-команды установки — в [README](../README.md). Python-пакет `yami` содержит CLI и клиент; отдельный `yami-router` собирается через Cargo.
 
-Run `smoke_router_next.py`, `smoke_reconnect_next.py` and `smoke_first_turn_next.py` with the matching router executable. CI copies the smoke files and `examples/` to an isolated directory to exercise the installed wheel. The unsuffixed smoke files retain shared test helpers and historical v1 scenarios; `first-turn-minimal.json` and `first-turn-with-history.json` are v1 profiles. Use `next-minimal.json`, `next-full.json` and `next-monitor.json` with this checkout.
+Готовые конфигурации: [минимальный ход](examples/first-turn-minimal.json) и [ход с MCP и историей](examples/first-turn-with-history.json). Команды запуска и ожидаемый вывод — в [руководстве по прикладному сценарию](../development/TRANSITION-APP-INTEGRATION.md).
 
-## Regenerate bindings
+## Конфигурация
 
-Next message bindings live in `yami.router_link_next_pb2`. After changing the [Next IDL](../development/protocol/router_link_next.proto), regenerate from the repository root in a development environment:
+```json
+{
+  "subscriptions": ["example.*"],
+  "variables": {"example.locale": "ru"},
+  "modules": {
+    "worker": {
+      "command": [".venv/bin/python", "worker.py"],
+      "restart_limit": 3,
+      "access": {
+        "publish": ["example.ready"],
+        "subscribe": ["example.request"],
+        "read_variables": ["example.locale"],
+        "provide": ["example.echo"],
+        "call": []
+      }
+    }
+  }
+}
+```
+
+Передайте файл через `--config`. Команда запускается с аргументами из массива, без оболочки, относительно текущего рабочего каталога CLI. Модули передают прикладной вывод через gRPC; `stdout` отключён, `stderr` наследуется. Все поля верхнего уровня необязательны. `restart_limit` по умолчанию `0`; отсутствующее право означает запрет. Начальные переменные появляются, когда CLI отправит их; модуль должен обрабатывать и снимок, и последующие изменения.
+
+## Модуль `worker.py`
+
+```python
+import asyncio
+import json
+
+from yami.client import Peer
+
+
+async def main():
+    async with Peer.from_env(operations=["example.echo"], subscriptions=["example.request"]) as peer:
+        await peer.publish([("example.ready", {"ready": True})])
+        async for frame in peer.events():
+            if frame.HasField("invoke"):
+                await peer.reply(frame.id, json.loads(frame.invoke.json))
+
+
+asyncio.run(main())
+```
+
+Супервизор передаёт `YAMI_SOCKET`, `YAMI_PARTICIPANT` и `YAMI_TOKEN`. Обрабатывайте события через одного потребителя `peer.events()`. `peer.snapshot` — начальный снимок, а не автоматически обновляемый кэш. Завершившийся `Peer` не переподключается и не повторяет вызовы.
+
+## Разработка
+
+Из корня репозитория, после изменения `router_link.proto`:
 
 ```sh
 python -m pip install grpcio-tools==1.81.1
-python -m grpc_tools.protoc -I development/protocol --python_out=python/yami development/protocol/router_link_next.proto
+python -m grpc_tools.protoc -I development/protocol --python_out=python/yami development/protocol/router_link.proto
+```
+
+Минимальная сквозная проверка на Linux после установки пакета и сборки роутера:
+
+```sh
+.venv/bin/python python/smoke_router.py ./target/debug/yami-router
 ```

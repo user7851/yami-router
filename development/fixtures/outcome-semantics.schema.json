@@ -1,0 +1,33 @@
+{
+  "$schema": "https://json-schema.org/draft/2020-12/schema",
+  "title": "Router outcome semantics fixtures",
+  "type": "array",
+  "minItems": 1,
+  "items": {
+    "type": "object",
+    "required": ["name", "outcome", "cause", "execution", "retry_hint", "automatic_retry"],
+    "properties": {
+      "name": {"type": "string", "minLength": 1},
+      "outcome": {"enum": ["succeeded", "failed", "cancelled", "unknown"]},
+      "cause": {"enum": ["deadline", "transport_lost", "module_error"]},
+      "execution": {"enum": ["not_started", "possibly_started", "completed"]},
+      "retry_hint": {"type": "boolean"},
+      "automatic_retry": {"type": "boolean"},
+      "semantic_case": {"type": "string"},
+      "actions": {"type": "array", "items": {"type": "string", "minLength": 1}},
+      "expected": {
+        "type": "object",
+        "required": ["dispatch_count_for_call_id", "terminal_count", "replayed_on_reconnect", "outcome", "execution"],
+        "properties": {
+          "dispatch_count_for_call_id": {"type": "integer", "minimum": 0},
+          "terminal_count": {"type": "integer", "minimum": 0},
+          "replayed_on_reconnect": {"type": "boolean"},
+          "outcome": {"enum": ["succeeded", "failed", "cancelled", "unknown"]},
+          "execution": {"enum": ["not_started", "possibly_started", "completed"]}
+        },
+        "additionalProperties": false
+      }
+    },
+    "additionalProperties": false
+  }
+}

@@ -919,11 +919,18 @@ async fn route_dispatch_target_disconnect_is_unknown_and_reconnect_does_not_repl
     let old_scope = scope(&a, &a, &b).await;
     let dispatcher = RouteDispatcher::new(10, WAIT).unwrap();
     let first = incoming(&mut a, &a_tx, "first", request("request-1")).await;
+    // The peer receive below is the deterministic dispatch-observation barrier:
+    // only after it fires do we inject disconnect, proving the old dispatch
+    // crossed the wire exactly once before replacement Connect is available.
+    let mut old_invocations = 0;
     {
         let dispatch = dispatcher.dispatch(&first, Some(&old_scope), Some(&b.sender));
         tokio::pin!(dispatch);
         tokio::select! {
-            next = next_request(&mut b_rx) => assert!(matches!(next, ClientBody::Invocation(_))),
+            next = next_request(&mut b_rx) => {
+                assert!(matches!(next, ClientBody::Invocation(_)));
+                old_invocations += 1;
+            },
             result = &mut dispatch => panic!("premature route response {result:?}"),
         }
         b_tx.send(Err(Status::unavailable("fixture disconnected")))
@@ -968,6 +975,7 @@ async fn route_dispatch_target_disconnect_is_unknown_and_reconnect_does_not_repl
         expired.execution,
         wire::ExecutionKnowledge::PossiblyStarted as i32
     );
+    assert_eq!(old_invocations, 1);
     quiet(&mut b_new_rx).await;
 }
 

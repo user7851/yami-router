@@ -88,6 +88,16 @@ class CallHandle:
                     part["digest"]["value"] = base64.b64decode(part["digest"]["value"])
         return update
 
+    def __aiter__(self) -> "CallHandle":
+        """Iterate updates through the final ``closed`` marker."""
+        return self
+
+    async def __anext__(self) -> dict[str, Any]:
+        update = await self.next_update()
+        if update.get("type") == "closed":
+            raise StopAsyncIteration
+        return update
+
 
 class RemoteModule:
     """TLS connection and operation configuration for one routed module."""
@@ -221,6 +231,18 @@ class RoutedRouter:
 
     async def close(self) -> None:
         await self._native.close()
+
+    async def __aenter__(self) -> "RoutedRouter":
+        """Connect on entry and guarantee the native owner is closed on exit."""
+        try:
+            await self.connect()
+        except BaseException:
+            await self.close()
+            raise
+        return self
+
+    async def __aexit__(self, exc_type: Any, exc: Any, traceback: Any) -> None:
+        await self.close()
 
     def drain_diagnostics(self) -> dict[str, Any] | None:
         """Drain safe Connect events for the module set and read cumulative losses."""

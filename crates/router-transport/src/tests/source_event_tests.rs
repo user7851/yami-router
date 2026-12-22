@@ -256,7 +256,8 @@ async fn dedup_count_and_bytes_preserve_existing_acceptance() {
             ..limits()
         },
         SourceEventLimits {
-            dedup_bytes: "onelookup".len() + 32,
+            // Retention accounts for fixed map/Arc/String bookkeeping too.
+            dedup_bytes: "onelookup".len() + 32 + 64,
             ..limits()
         },
     ] {
@@ -273,6 +274,22 @@ async fn dedup_count_and_bytes_preserve_existing_acceptance() {
         link.session.join().await.unwrap();
         assert!(recv(&mut consumer).await.is_none());
     }
+
+    let mut link = Link::open(
+        SourceEventLimits {
+            dedup_bytes: "onelookup".len() + 32 + 63,
+            ..limits()
+        },
+        "module-a",
+        &["lookup"],
+    )
+    .await;
+    let mut consumer = link.session.take_source_events().unwrap();
+    link.ready("generation-1").await;
+    link.ack(event("one"), "generation-1", ResourceExhausted)
+        .await;
+    link.session.join().await.unwrap();
+    assert!(recv(&mut consumer).await.is_none());
 }
 
 #[tokio::test]

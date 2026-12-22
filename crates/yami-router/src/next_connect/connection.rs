@@ -1,4 +1,10 @@
-use std::{collections::{BTreeMap, VecDeque}, fs::{self, File, OpenOptions}, io::{Read, Seek, SeekFrom, Write}, path::PathBuf, sync::atomic::{AtomicU64, Ordering}};
+use std::{
+    collections::{BTreeMap, VecDeque},
+    fs::{self, File, OpenOptions},
+    io::{Read, Seek, SeekFrom, Write},
+    path::PathBuf,
+    sync::atomic::{AtomicU64, Ordering},
+};
 
 use tokio::{
     task::JoinSet,
@@ -57,8 +63,15 @@ struct ResultParts {
     chunk: Option<wire::Chunk>,
 }
 
-struct ReadSpool { path: PathBuf, len: u64 }
-impl Drop for ReadSpool { fn drop(&mut self) { let _ = fs::remove_file(&self.path); } }
+struct ReadSpool {
+    path: PathBuf,
+    len: u64,
+}
+impl Drop for ReadSpool {
+    fn drop(&mut self) {
+        let _ = fs::remove_file(&self.path);
+    }
+}
 
 #[derive(Clone)]
 struct Edit {
@@ -451,7 +464,11 @@ impl Connection {
     }
 
     fn forget(&mut self, id: u64) {
-        if self.pending.remove(&id).is_some_and(|op| matches!(op.kind, Kind::Read)) {
+        if self
+            .pending
+            .remove(&id)
+            .is_some_and(|op| matches!(op.kind, Kind::Read))
+        {
             self.active_spools = self.active_spools.saturating_sub(1);
         }
         self.results.retain(|queued| *queued != id);
@@ -507,7 +524,8 @@ impl Connection {
             },
             Work::ReadChunk(_, result) => match result {
                 Ok(chunk) => {
-                    if let Some(parts) = self.pending.get_mut(&id).and_then(|op| op.result.as_mut()) {
+                    if let Some(parts) = self.pending.get_mut(&id).and_then(|op| op.result.as_mut())
+                    {
                         parts.chunk = Some(chunk);
                         self.results.push_back(id);
                     }
@@ -625,16 +643,20 @@ impl Connection {
     }
 
     fn read_chunk(&mut self, id: u64) {
-        let Some(parts) = self.pending.get(&id).and_then(|op| op.result.as_ref()) else { return };
+        let Some(parts) = self.pending.get(&id).and_then(|op| op.result.as_ref()) else {
+            return;
+        };
         let path = parts.spool.path.clone();
         let len = parts.spool.len;
         let index = parts.index;
         let offset = parts.offset;
         let preferred = self.router.part_bytes;
-        self.workers.spawn_blocking(move || Work::ReadChunk(
-            id,
-            read_spool_chunk(path, len, offset, index, id, preferred),
-        ));
+        self.workers.spawn_blocking(move || {
+            Work::ReadChunk(
+                id,
+                read_spool_chunk(path, len, offset, index, id, preferred),
+            )
+        });
     }
 
     fn failed(&mut self, id: u64, error: ErrorCode) -> Result<(), Status> {
@@ -781,44 +803,94 @@ async fn wait_deadline(deadline: Option<Instant>) {
     }
 }
 
-fn read_to_spool(snapshot: &crate::shared_state::Snapshot, json: &[u8]) -> Result<ReadSpool, CommandError> {
-    let path = std::env::temp_dir().join(format!("yami-read-spool-{}", NEXT_SPOOL.fetch_add(1, Ordering::Relaxed)));
-    let mut file = OpenOptions::new().write(true).create_new(true).open(&path).map_err(|_| CommandError::ResourceExhausted)?;
+fn read_to_spool(
+    snapshot: &crate::shared_state::Snapshot,
+    json: &[u8],
+) -> Result<ReadSpool, CommandError> {
+    let path = std::env::temp_dir().join(format!(
+        "yami-read-spool-{}",
+        NEXT_SPOOL.fetch_add(1, Ordering::Relaxed)
+    ));
+    let mut file = OpenOptions::new()
+        .write(true)
+        .create_new(true)
+        .open(&path)
+        .map_err(|_| CommandError::ResourceExhausted)?;
     let result = state_codec::read_into(snapshot, json, &mut file).and_then(|()| {
         file.flush().map_err(|_| CommandError::ResourceExhausted)?;
-        let len = file.metadata().map_err(|_| CommandError::ResourceExhausted)?.len();
-        if len > MAX_READ_SPOOL_BYTES { return Err(CommandError::ResourceExhausted); }
-        Ok(ReadSpool { path: path.clone(), len })
+        let len = file
+            .metadata()
+            .map_err(|_| CommandError::ResourceExhausted)?
+            .len();
+        if len > MAX_READ_SPOOL_BYTES {
+            return Err(CommandError::ResourceExhausted);
+        }
+        Ok(ReadSpool {
+            path: path.clone(),
+            len,
+        })
     });
-    if result.is_err() { let _ = fs::remove_file(&path); }
+    if result.is_err() {
+        let _ = fs::remove_file(&path);
+    }
     result
 }
 
 fn spool_bytes(json: &[u8]) -> Result<ReadSpool, CommandError> {
-    let path = std::env::temp_dir().join(format!("yami-read-spool-{}", NEXT_SPOOL.fetch_add(1, Ordering::Relaxed)));
+    let path = std::env::temp_dir().join(format!(
+        "yami-read-spool-{}",
+        NEXT_SPOOL.fetch_add(1, Ordering::Relaxed)
+    ));
     let result = (|| {
-        let mut file = OpenOptions::new().write(true).create_new(true).open(&path).map_err(|_| CommandError::ResourceExhausted)?;
-        if json.len() as u64 > MAX_READ_SPOOL_BYTES { return Err(CommandError::ResourceExhausted); }
-        file.write_all(json).map_err(|_| CommandError::ResourceExhausted)?;
+        let mut file = OpenOptions::new()
+            .write(true)
+            .create_new(true)
+            .open(&path)
+            .map_err(|_| CommandError::ResourceExhausted)?;
+        if json.len() as u64 > MAX_READ_SPOOL_BYTES {
+            return Err(CommandError::ResourceExhausted);
+        }
+        file.write_all(json)
+            .map_err(|_| CommandError::ResourceExhausted)?;
         file.flush().map_err(|_| CommandError::ResourceExhausted)?;
-        Ok(ReadSpool { path: path.clone(), len: json.len() as u64 })
+        Ok(ReadSpool {
+            path: path.clone(),
+            len: json.len() as u64,
+        })
     })();
-    if result.is_err() { let _ = fs::remove_file(&path); }
+    if result.is_err() {
+        let _ = fs::remove_file(&path);
+    }
     result
 }
 
-fn read_spool_chunk(path: PathBuf, len: u64, offset: u64, index: u64, id: u64, preferred: usize) -> Result<wire::Chunk, ErrorCode> {
+fn read_spool_chunk(
+    path: PathBuf,
+    len: u64,
+    offset: u64,
+    index: u64,
+    id: u64,
+    preferred: usize,
+) -> Result<wire::Chunk, ErrorCode> {
     let mut file = File::open(path).map_err(|_| ErrorCode::Internal)?;
-    if offset >= len { return Err(ErrorCode::Internal); }
-    file.seek(SeekFrom::Start(offset)).map_err(|_| ErrorCode::Internal)?;
+    if offset >= len {
+        return Err(ErrorCode::Internal);
+    }
+    file.seek(SeekFrom::Start(offset))
+        .map_err(|_| ErrorCode::Internal)?;
     let remaining = (len - offset) as usize;
     let mut size = remaining.min(preferred).min(FRAME_LIMIT);
     while size > 1 && result_size(id, index, size, size == remaining) > FRAME_LIMIT {
         size -= 1;
     }
     let mut data = vec![0; size];
-    file.read_exact(&mut data).map_err(|_| ErrorCode::Internal)?;
-    Ok(wire::Chunk { index, data, last: offset + size as u64 == len })
+    file.read_exact(&mut data)
+        .map_err(|_| ErrorCode::Internal)?;
+    Ok(wire::Chunk {
+        index,
+        data,
+        last: offset + size as u64 == len,
+    })
 }
 
 fn result_size(id: u64, index: u64, size: usize, last: bool) -> usize {

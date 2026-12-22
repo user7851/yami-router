@@ -1,11 +1,11 @@
-# Historical gRPC loopback conformance smokes (`router_native`)
+# gRPC loopback conformance smokes (`router_native`)
 
-These checks cover the embedded profile, not `RouterLink`. Run the commands below in a separate worktree at `0799007`, which still builds the `router_native` wheel. For the current profile, see [the router smoke tests](../../../README.md#build-from-source).
+These checks cover the [embedded `ModuleLink` profile](../../router-core-specification.md). Reproduce historical wheel runs in a separate worktree at the recorded native source revision (for example, `0799007`). For active gate tracking see the [RouterLink Next migration plan](../../ROUTERLINK-NEXT-MIGRATION-PLAN.md). Standalone Yami has its own [Linux gate](../../TRANSITION-LINUX-GATE.md).
 
 ## Python/gRPC loopback
 
 `python_loopback_module.py` serves the `Connect` RPC using Python's gRPC runtime
-and bindings generated from [the historical IDL](../router_module.proto). It does
+and bindings generated from [the ModuleLink IDL](../router_module.proto). It does
 not import `router_native` or use the Rust SDK. The runner starts the module in
 the same Python event loop on an ephemeral `127.0.0.1` TCP port and uses the
 installed `router_native` wheel as the gRPC client.

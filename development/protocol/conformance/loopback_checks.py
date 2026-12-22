@@ -14,7 +14,13 @@ def output_mode_argument():
         "--sequence-error", choices=("gap", "duplicate", "out-of-order"),
         help="run a B-06 event sequence rejection scenario",
     )
+    scenario.add_argument(
+        "--disconnect-after-dispatch", action="store_true",
+        help="run the peer-disconnect-after-Invocation scenario",
+    )
     args = parser.parse_args()
+    # Both runners rely on this historical two-value contract. The Node-only
+    # scenario reads its flag directly in that runner's entry point.
     return ("events" if args.events or args.sequence_error else "unary", args.sequence_error)
 
 

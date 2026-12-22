@@ -661,6 +661,38 @@ async fn complete_checked_receipt_retains_exact_scope_through_success() {
             .unwrap(),
         DATA
     );
+    let mut bounded = [0; 8];
+    assert_eq!(
+        link.session
+            .read_transfer_result(
+                &RouterInstanceId::new("router-a").unwrap(),
+                &RuntimeId::new("runtime").unwrap(),
+                &inv,
+                &id,
+                1,
+                &mut bounded,
+            )
+            .await
+            .unwrap(),
+        3,
+        "reads cannot exceed the remaining completed payload"
+    );
+    assert_eq!(&bounded[..3], &DATA[1..]);
+    assert!(matches!(
+        link.session
+            .read_transfer_result(
+                &RouterInstanceId::new("router-a").unwrap(),
+                &RuntimeId::new("runtime").unwrap(),
+                &inv,
+                &id,
+                DATA.len() + 1,
+                &mut bounded,
+            )
+            .await,
+        Err(TransferResultError::Grant(GrantError::Admission(
+            TransferError::InvalidOffset
+        )))
+    ));
     assert!(
         read(&link.session, "router-b", "runtime", &inv, &id)
             .await

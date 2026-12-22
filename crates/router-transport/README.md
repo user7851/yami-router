@@ -1,6 +1,6 @@
 # router-transport
 
-Bounded client driver for `ModuleLink.Connect` in the [historical embedded profile](../../development/protocol/README.md). `ConnectTransport::open` accepts an injected tonic client, including the native profile's UDS client; `open_remote` uses the TLS connector and attaches credentials to Connect.
+Bounded client driver for `ModuleLink.Connect` in the [historical native profile](../../development/ARCHITECTURE-TRANSITION.md). `ConnectTransport::open` accepts an injected tonic client, including the native profile's UDS client; `open_remote` uses the TLS connector and attaches credentials to Connect.
 
 ## Module-originated routes
 
@@ -37,7 +37,7 @@ Connect uses `InvocationRequest.timing` for direct and routed calls. Deadline ex
 - Read `InvocationUpdate::OperationEvent` and `InvocationUpdate::Terminal` from `ConnectReceiver::recv()`, correlating by invocation ID within the connection. The first event establishes each call's sequence baseline; subsequent events must be contiguous, without wrapping. Events accepted for delivery precede that call's terminal. Late events are diagnosed and do not deliver payloads; there is no ordering contract between independent calls.
 - The shared inbound FIFO backpressures Connect. Pending events also count against each call's Core stream limits (10,000 events / 4 MiB of encoded frames by default), until `recv()` releases their charge. A call that exceeds its event quota, or whose event cannot fit the FIFO byte budget even when empty, gets a correlated `resource_exhausted` terminal. Bad event sequence or schema identity produces `protocol_error`. Other calls can continue; already queued events are preserved. This is local termination and does not certify that the peer stopped work.
 - To use `items`, list `operation-items` 1.0 in `Handshake.extensions` and `DescriptorPolicy.supported_extensions`. The peer must select that exact version in its Ack and declare an `item_schema` for each items operation. Send an `InvocationRequest` with `InvocationOutputMode::Items` and wire `output_mode = "items"`. `ConnectReceiver::recv()` delivers typed `InvocationUpdate::OperationItem` values under the same sequence and queue limits as events, before the call's terminal. A successful terminal requires a result validated against `output_schema`, even for an empty stream. The routed profile rejects generations with items operations.
-- The historical `router_native` Python binding exposes `output_mode="events"` through `CallHandle.next_update()`, including inline parts accepted by Connect. Unary remains the default.
+- The [Python binding](../../python/README.md#invocation-events-routerinstance) exposes `output_mode="events"` through `CallHandle.next_update()`, including inline parts accepted by Connect. Unary remains the default.
 
 ### Bounded inline parts
 

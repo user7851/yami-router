@@ -523,6 +523,37 @@ async fn cancellation_before_enqueue_sends_nothing_and_after_enqueue_targets_one
 }
 
 #[tokio::test]
+async fn cloned_root_handle_is_a_query_capability_not_a_lifetime_guard() {
+    let (mut owner, _source, mut a, _b, _c, _) = setup(2, 10).await;
+    let original = start(&owner, "cloned handle", WAIT).await.unwrap();
+    let frame = a.invocation().await;
+    let observer = original.clone();
+    drop(original);
+
+    // Owner execution continues after all caller-side handle values disappear;
+    // a clone can still query and cancel this exact root.
+    assert_eq!(
+        owner.root_status(&observer).unwrap().state,
+        RootState::Running
+    );
+    tokio::time::pause();
+    owner.cancel_root(&observer).await.unwrap();
+    let ClientBody::Cancel(cancel) = a.next().await else {
+        panic!("expected cancellation for cloned root handle");
+    };
+    assert_eq!(cancel.invocation_id, frame.invocation_id);
+    tokio::time::advance(Duration::from_secs(1)).await;
+    let status = settled(&owner, &observer).await;
+    assert_eq!(status.state, RootState::Unknown);
+    assert_eq!(
+        status.outcome.as_ref().unwrap().cause,
+        Some(CauseCategory::Cancelled)
+    );
+    assert_eq!(owner.root_status(&observer).unwrap(), status);
+    owner.close().await;
+}
+
+#[tokio::test]
 async fn grace_releases_connect_slot_and_retention_expires_without_eviction() {
     let (mut owner, source, mut a, _b, _c, _updates) = setup(1, 1).await;
     // Keep exactly one invocation permit available to the owner.

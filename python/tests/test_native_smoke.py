@@ -6,6 +6,32 @@ import pytest
 from router_native import CallHandle, RouterInstance, native_status
 
 
+def test_call_handle_async_iteration_stops_at_closed_update():
+    class NativeHandle:
+        invocation_id = "call-1"
+
+        def __init__(self):
+            self.updates = iter([
+                '{"type":"progress","invocation_id":"call-1"}',
+                '{"type":"terminal","invocation_id":"call-1"}',
+                '{"type":"closed","invocation_id":"call-1"}',
+            ])
+
+        async def next_update(self):
+            return next(self.updates)
+
+        async def cancel(self):
+            pass
+
+    async def collect():
+        call = CallHandle(NativeHandle())
+        return call.invocation_id, [update async for update in call]
+
+    invocation_id, updates = asyncio.run(collect())
+    assert invocation_id == "call-1"
+    assert [update["type"] for update in updates] == ["progress", "terminal"]
+
+
 def test_native_extension_imports():
     assert native_status() == "native Router binding loaded"
     assert RouterInstance is not None
@@ -32,6 +58,28 @@ def test_instance_closes_idempotently():
         assert not instance.is_ready()
 
     asyncio.run(close_twice())
+
+
+def test_routed_router_context_manager_closes_on_startup_failure():
+    from router_native import RemoteModule, RoutedRouter
+
+    async def close_on_failure():
+        source = RemoteModule(
+            "source", "https://source.example:1", "lookup", "lookup",
+            credential_ref="source-token", bearer_token="not-logged",
+        )
+        target = RemoteModule(
+            "target", "https://target.example:2", "lookup", "lookup",
+            credential_ref="target-token", bearer_token="not-logged",
+        )
+        router = RoutedRouter(source, target, "route")
+        with pytest.raises(RuntimeError):
+            async with router:
+                pytest.fail("unavailable peers must fail before entering the context")
+        # Close remains safe after the __aenter__ cleanup path.
+        await router.close()
+
+    asyncio.run(close_on_failure())
 
 
 def test_invoke_requires_ready_instance():

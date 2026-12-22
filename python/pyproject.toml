@@ -1,0 +1,15 @@
+[build-system]
+requires = ["maturin>=1.8,<2"]
+build-backend = "maturin"
+
+[project]
+name = "router-native"
+version = "0.1.0"
+requires-python = ">=3.10"
+description = "In-process native bindings for Router/Core"
+
+[tool.maturin]
+manifest-path = "../crates/router-python/Cargo.toml"
+module-name = "router_native._router_native"
+python-source = "."
+include = [{ path = "../THIRD-PARTY-NOTICES.txt", format = "wheel" }]

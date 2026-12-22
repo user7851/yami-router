@@ -430,13 +430,20 @@ mod tests {
             execution: ExecutionKnowledge,
             retry_hint: bool,
             automatic_retry: bool,
+            semantic_case: Option<String>,
         }
 
         let fixtures: Vec<Fixture> = serde_json::from_str(include_str!(
             "../../../development/fixtures/outcome-semantics.json"
         ))
         .unwrap();
-        assert_eq!(fixtures.len(), 5);
+        assert_eq!(fixtures.len(), 6);
+        let c06 = fixtures
+            .iter()
+            .find(|fixture| fixture.semantic_case.as_deref() == Some("C-06"))
+            .expect("shared fixtures must include C-06");
+        assert!(c06.retry_hint);
+        assert!(!c06.automatic_retry);
         for fixture in fixtures {
             let validation = validate_outcome(fixture.outcome, fixture.cause, fixture.execution);
             assert!(validation.is_ok(), "{}: {validation:?}", fixture.name);

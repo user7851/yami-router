@@ -1,1 +1,0 @@
-Exact SHA archive; locked release next_connect tests; official wheel hash/provenance captured.

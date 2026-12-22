@@ -103,8 +103,15 @@ struct DedupEntry {
 }
 
 impl DedupEntry {
+    // Bound retained heap as well as wire-sized key/value data. The fixed
+    // allowance covers the Arc/HashMap entry and String bookkeeping; it is
+    // intentionally conservative and independent of allocator layout.
     fn charge(event_id: &str, operation_id: &str) -> usize {
-        event_id.len() + operation_id.len() + 32
+        event_id
+            .len()
+            .saturating_add(operation_id.len())
+            .saturating_add(32)
+            .saturating_add(64)
     }
 }
 

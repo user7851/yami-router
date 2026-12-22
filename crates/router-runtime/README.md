@@ -1,6 +1,6 @@
 # router-runtime
 
-This crate belongs to the [historical embedded profile](../../development/protocol/README.md), not the standalone Yami Router.
+This crate belongs to the [historical native profile](../../development/ARCHITECTURE-TRANSITION.md).
 
 Volatile runtime/task registry with owner checks and branch-group accounting. Run its checks from the repository root using the shared workspace lockfile:
 

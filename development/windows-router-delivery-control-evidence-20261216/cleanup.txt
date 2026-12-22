@@ -1,1 +1,0 @@
-Scratch removed; CARGO_TARGET_DIR was task-owned scratch.
