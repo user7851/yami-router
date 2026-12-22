@@ -185,8 +185,10 @@ def publication(phase):
     return {"transfer_gate": {"barrier": phase}}
 
 
-async def observer(directory, corpus, profile):
+async def observer(directory, corpus, profile, payload_bytes=None):
     fixture = load_fixture(corpus, profile)
+    if payload_bytes is not None:
+        fixture = payload_fixture(payload_bytes)
     endpoint = os.environ["YAMI_ADDRESS"] if sys.platform == "win32" else f'unix:{os.environ["YAMI_SOCKET"]}'
     async with Peer(endpoint, os.environ["YAMI_PARTICIPANT"], os.environ["YAMI_TOKEN"]) as peer:
         async with aclosing(peer.deliveries()) as deliveries:
@@ -288,29 +290,49 @@ def load_fixture(corpus, profile):
     return fixtures(corpus, profile, "F")[0][profile]
 
 
+def payload_fixture(size):
+    from run_next_bench import Fixture
+    import hashlib
+    path = address("transfer_gate", "payload", str(size))
+    base = len(state_write_json(path, ""))
+    values = ("A" * (size - base), "B" * (size - base))
+    assert all(len(state_write_json(path, value)) == size for value in values)
+    return Fixture(path, values, tuple(hashlib.sha256(json_bytes(v)).hexdigest() for v in values))
+
+
 async def scenario_f(args, directory):
-    fixture = load_fixture(args.corpus, args.profile)
+    fixture = payload_fixture(args.payload_bytes) if args.payload_bytes else load_fixture(args.corpus, args.profile)
     document = state_write_json(fixture.path, fixture.values[1])
-    assert len(document) > MAX_FRAME
+    if args.payload_bytes:
+        assert len(document) == args.payload_bytes
+        print(f"payload_bytes={len(document)} parts={-(-len(document) // args.part_bytes)} part_bytes={args.part_bytes}", flush=True)
+    else:
+        assert len(document) > MAX_FRAME
     modules = {OBSERVER: {
         "command": [sys.executable, "-B", str(Path(__file__).resolve()), "_observer",
-                    str(directory), str(args.corpus), args.profile],
+                    str(directory), str(args.corpus), args.profile,
+                    *([str(args.payload_bytes)] if args.payload_bytes else [])],
         "access": {"subscribe": [CHANNEL]},
     }}
     async with router_process(args.router, directory, args.part_bytes, modules) as (endpoint, token):
         await wait_marker(directory, "ready")
         target = args.part_bytes if args.part_bytes is not None else 64 * 1024
         await readback(endpoint, token, fixture, 0, seed=True)
+        neighbor = address("transfer_gate", "neighbor", str(args.payload_bytes)) if args.payload_bytes else None
+        if neighbor:
+            async with Peer(endpoint, OWNER, token) as seed_peer:
+                assert await seed_peer.state_write(edits(neighbor, {"sentinel": "neighbor-kept"})).result() == WRITE_OK
         await gated_upload(endpoint, token, directory, document, target, commit=False)
         await readback(endpoint, token, fixture, 0)
-        print("F: upload paused after part 0; publication delivered; EOF kept hash A", flush=True)
         await gated_upload(endpoint, token, directory, document, target, commit=True)
         await readback(endpoint, token, fixture, 1)
-        print("F: upload resumed after delivery; commit installed hash B", flush=True)
+        if neighbor:
+            async with Peer(endpoint, OWNER, token) as verify_peer:
+                result = (await verify_peer.state_read([neighbor]).result())["results"]
+                assert result == [{"status": "ok", "value": {"sentinel": "neighbor-kept"}}]
         await gated_snapshot(endpoint, token, directory, fixture, args.slow_reader_ms)
         await readback(endpoint, token, fixture, 0)
-        print("F: same-Connect Delivery and final ResultPart observed; held read returned B, new read returned A")
-
+        print("F: abort preserved A; commit B; same-Connect Delivery overlapped held snapshot; B then A readbacks")
 
 def sized_json(target, measure, document):
     # The nested protobuf length varints have a constant width in this range.
@@ -393,8 +415,8 @@ async def run(args, directory):
 
 
 def main():
-    if len(sys.argv) == 5 and sys.argv[1] == "_observer":
-        asyncio.run(observer(Path(sys.argv[2]), Path(sys.argv[3]), sys.argv[4]))
+    if len(sys.argv) in (5, 6) and sys.argv[1] == "_observer":
+        asyncio.run(observer(Path(sys.argv[2]), Path(sys.argv[3]), sys.argv[4], int(sys.argv[5]) if len(sys.argv) == 6 else None))
         return
     parser = argparse.ArgumentParser(description=__doc__)
     parser.add_argument("router", type=Path, help="matching prebuilt standalone executable")
@@ -403,6 +425,7 @@ def main():
     parser.add_argument("--corpus", type=Path, help="generated corpus directory (required for f; read-only)")
     parser.add_argument("--profile", choices=("M", "L", "scalar"), default="M")
     parser.add_argument("--part-bytes", type=int, help="result and upload target; omit for server default")
+    parser.add_argument("--payload-bytes", type=int, help="exact JSON upload payload size; requires 65536-byte parts")
     parser.add_argument("--slow-reader-ms", type=int, default=0, help="optional delay between reads after the barrier")
     parser.add_argument("--timeout", type=int, default=120, help="overall case timeout in seconds (excludes cleanup)")
     args = parser.parse_args()
@@ -416,8 +439,8 @@ def main():
         parser.error("--corpus, --part-bytes and --slow-reader-ms apply only to f")
     if args.part_bytes is not None and not 1 <= args.part_bytes <= MAX_FRAME:
         parser.error("--part-bytes must be between 1 and 8388608")
-    if args.timeout < 1 or args.slow_reader_ms < 0:
-        parser.error("--timeout must be positive and --slow-reader-ms nonnegative")
+    if args.payload_bytes is not None and (args.check != "f" or args.part_bytes != 65536 or not 65536 < args.payload_bytes <= 2 * 1024 * 1024):
+        parser.error("--payload-bytes requires f, 65536-byte parts, and payload >64 KiB up to 2 MiB")
     args.router = args.router.resolve(strict=True)
     if args.corpus is not None:
         args.corpus = args.corpus.resolve(strict=True)
