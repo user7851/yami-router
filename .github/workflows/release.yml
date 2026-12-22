@@ -28,15 +28,6 @@ jobs:
           wheels=("$wheel_dir"/yami-*.whl)
           python -m pip install "${wheels[0]}[tools]"
           python -c 'import mcp.shared.memory'
-          smoke_dir="$RUNNER_TEMP/yami-smoke"
-          mkdir "$smoke_dir"
-          cp python/smoke_*.py "$smoke_dir/"
-          cp -R python/examples "$smoke_dir/"
-          binary="$PWD/target/release/yami-router"
-          cd "$smoke_dir"
-          python smoke_router_next.py "$binary"
-          python smoke_reconnect_next.py "$binary"
-          python smoke_first_turn_next.py "$binary"
       - name: Package the binary, checksum, and client contract
         run: |
           mkdir -p dist/package
@@ -46,6 +37,26 @@ jobs:
           tar -C dist/package -czf dist/yami-router-linux-x86_64.tar.gz yami-router THIRD-PARTY-NOTICES.txt
           cd dist
           sha256sum yami-router-linux-x86_64.tar.gz > yami-router-linux-x86_64.tar.gz.sha256
+      - name: Verify and smoke the extracted release binary
+        run: |
+          set -euo pipefail
+          cd dist
+          test "$(sha256sum yami-router-linux-x86_64.tar.gz | awk '{print $1}')  yami-router-linux-x86_64.tar.gz" = "$(cat yami-router-linux-x86_64.tar.gz.sha256)"
+          test "$(tar -tzf yami-router-linux-x86_64.tar.gz | sort)" = $'THIRD-PARTY-NOTICES.txt\nyami-router'
+          extract_dir="$RUNNER_TEMP/yami-extracted"
+          mkdir "$extract_dir"
+          tar -xzf yami-router-linux-x86_64.tar.gz -C "$extract_dir"
+          test -x "$extract_dir/yami-router"
+          cmp "$extract_dir/yami-router" ../target/release/yami-router
+          cmp "$extract_dir/THIRD-PARTY-NOTICES.txt" ../THIRD-PARTY-NOTICES.txt
+          smoke_dir="$RUNNER_TEMP/yami-smoke"
+          mkdir "$smoke_dir"
+          cp ../python/smoke_*.py "$smoke_dir/"
+          cp -R ../python/examples "$smoke_dir/"
+          cd "$smoke_dir"
+          python smoke_router_next.py "$extract_dir/yami-router"
+          python smoke_reconnect_next.py "$extract_dir/yami-router"
+          python smoke_first_turn_next.py "$extract_dir/yami-router"
       - uses: actions/upload-artifact@ea165f8d65b6e75b540449e92b4886f43607fa02 # v4.6.2
         with:
           name: linux-release
@@ -79,15 +90,6 @@ jobs:
           $wheel = (Get-Item (Join-Path $wheelDir 'yami-*.whl')).FullName
           python -m pip install "${wheel}[tools]"
           python -c 'import mcp.shared.memory'
-          $smokeDir = Join-Path $env:RUNNER_TEMP 'yami-smoke'
-          New-Item -ItemType Directory -Path $smokeDir | Out-Null
-          Copy-Item python/smoke_*.py -Destination $smokeDir
-          Copy-Item python/examples -Destination $smokeDir -Recurse
-          $binary = (Resolve-Path './target/x86_64-pc-windows-msvc/release/yami-router.exe').Path
-          Set-Location $smokeDir
-          python smoke_router_next.py $binary
-          python smoke_reconnect_next.py $binary
-          python smoke_first_turn_next.py $binary
       - name: Package the binary and checksum
         run: |
           New-Item -ItemType Directory dist
@@ -95,6 +97,31 @@ jobs:
           Compress-Archive -Path './target/x86_64-pc-windows-msvc/release/yami-router.exe', 'THIRD-PARTY-NOTICES.txt' -DestinationPath "dist/$archive"
           $hash = (Get-FileHash "dist/$archive" -Algorithm SHA256).Hash.ToLowerInvariant()
           "$hash  $archive" | Set-Content "dist/$archive.sha256" -Encoding ascii
+      - name: Verify and smoke the extracted release binary
+        run: |
+          $PSNativeCommandUseErrorActionPreference = $true
+          $archive = 'yami-router-windows-x86_64.zip'
+          $expectedHash, $expectedName = (Get-Content "dist/$archive.sha256" -Raw).Trim() -split '\s+', 2
+          if ($expectedName -ne $archive -or $expectedHash -ne (Get-FileHash "dist/$archive" -Algorithm SHA256).Hash.ToLowerInvariant()) { throw 'invalid release archive checksum' }
+          $entries = (python -c "import zipfile; print('`n'.join(sorted(zipfile.ZipFile(r'dist/$archive').namelist())))").Trim()
+          if ($LASTEXITCODE -ne 0) { throw 'unable to inspect release archive' }
+          if ($entries -ne "THIRD-PARTY-NOTICES.txt`nyami-router.exe") { throw 'invalid release archive members' }
+          $extractDir = Join-Path $env:RUNNER_TEMP 'yami-extracted'
+          Expand-Archive -LiteralPath "dist/$archive" -DestinationPath $extractDir -Force
+          $binary = (Resolve-Path (Join-Path $extractDir 'yami-router.exe')).Path
+          if ((Get-FileHash $binary -Algorithm SHA256).Hash -ne (Get-FileHash './target/x86_64-pc-windows-msvc/release/yami-router.exe' -Algorithm SHA256).Hash) { throw 'extracted binary differs from build output' }
+          if ((Get-FileHash (Join-Path $extractDir 'THIRD-PARTY-NOTICES.txt') -Algorithm SHA256).Hash -ne (Get-FileHash './THIRD-PARTY-NOTICES.txt' -Algorithm SHA256).Hash) { throw 'extracted notices differ from source' }
+          $smokeDir = Join-Path $env:RUNNER_TEMP 'yami-smoke'
+          New-Item -ItemType Directory -Path $smokeDir | Out-Null
+          Copy-Item python/smoke_*.py -Destination $smokeDir
+          Copy-Item python/examples -Destination $smokeDir -Recurse
+          Set-Location $smokeDir
+          python smoke_router_next.py $binary
+          if ($LASTEXITCODE -ne 0) { throw 'router smoke failed' }
+          python smoke_reconnect_next.py $binary
+          if ($LASTEXITCODE -ne 0) { throw 'reconnect smoke failed' }
+          python smoke_first_turn_next.py $binary
+          if ($LASTEXITCODE -ne 0) { throw 'first-turn smoke failed' }
       - uses: actions/upload-artifact@ea165f8d65b6e75b540449e92b4886f43607fa02 # v4.6.2
         with:
           name: windows-release
