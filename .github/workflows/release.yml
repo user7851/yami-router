@@ -104,9 +104,10 @@ jobs:
           $archive = 'yami-router-windows-x86_64.zip'
           $expectedHash, $expectedName = (Get-Content "dist/$archive.sha256" -Raw).Trim() -split '\s+', 2
           if ($expectedName -ne $archive -or $expectedHash -ne (Get-FileHash "dist/$archive" -Algorithm SHA256).Hash.ToLowerInvariant()) { throw 'invalid release archive checksum' }
-          $entries = (python -c "import zipfile; print('`n'.join(sorted(zipfile.ZipFile(r'dist/$archive').namelist())))").Trim()
+          $entries = @(python -c "import zipfile; print(*sorted(zipfile.ZipFile(r'dist/$archive').namelist()), sep=chr(10))")
           if ($LASTEXITCODE -ne 0) { throw 'unable to inspect release archive' }
-          if ($entries -ne "THIRD-PARTY-NOTICES.txt`nyami-router.exe") { throw 'invalid release archive members' }
+          $expectedEntries = @('THIRD-PARTY-NOTICES.txt', 'yami-router.exe')
+          if ($entries.Count -ne $expectedEntries.Count -or (Compare-Object -ReferenceObject $expectedEntries -DifferenceObject $entries)) { throw 'invalid release archive members' }
           $extractDir = Join-Path $env:RUNNER_TEMP 'yami-extracted'
           Expand-Archive -LiteralPath "dist/$archive" -DestinationPath $extractDir -Force
           $binary = (Resolve-Path (Join-Path $extractDir 'yami-router.exe')).Path
