@@ -1,6 +1,7 @@
 name: Release Yami Router
 
 on:
+  workflow_dispatch:
   push:
     tags: ['v*']
 
@@ -129,6 +130,7 @@ jobs:
           if-no-files-found: error
 
   publish:
+    if: github.event_name == 'push' && startsWith(github.ref, 'refs/tags/v')
     runs-on: ubuntu-24.04
     needs: [linux-x86_64, windows-x86_64]
     concurrency:
