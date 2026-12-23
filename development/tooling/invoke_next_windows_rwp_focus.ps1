@@ -1,5 +1,4 @@
-param([Parameter(Mandatory)] [string] $OutputDirectory, [switch] $LocalizeSeparate74, [switch] $WriterProbe,
-    [ValidateSet('forward','reverse')] [string] $DecodePair)
+param([Parameter(Mandatory)] [string] $OutputDirectory, [switch] $LocalizeSeparate74)
 $ErrorActionPreference = 'Stop'
 if (Get-CimInstance Win32_Process | Where-Object {
     $_.Name -match '^(cargo|rustc|yami-router)\.exe$' -or
@@ -12,11 +11,9 @@ function Run([string] $Program, [string[]] $Arguments) {
 }
 
 $tooling = $PSScriptRoot
-if ($DecodePair -and -not $WriterProbe) { throw 'DecodePair requires WriterProbe' }
-$expected = if ($DecodePair) { '18e93e4' } elseif ($WriterProbe) { '00986c1' } else { '45d8c36' }
+$expected = '45d8c36'
 $commit = git rev-parse --verify "$expected^{commit}"
 if ($LASTEXITCODE -or (git rev-parse HEAD) -ne $commit) { throw "Expected exact $expected worktree" }
-if ($WriterProbe -and $LocalizeSeparate74) { throw 'Choose one diagnostic mode' }
 $evidence = 'E:/yami-side-work/next-bench-evidence'
 $matrix = Join-Path $evidence 'windows-351fa37-f00e4d0'
 $artifacts = Join-Path $evidence 'windows-gate-d15d5e1'
@@ -72,17 +69,16 @@ try {
     $corpus = "$scratch/corpus"
     Run $python @('-I','-B',"$source/development/tooling/generate_next_bench_corpus.py",'--output-dir',$corpus)
     if ((Get-FileHash -LiteralPath "$corpus/manifest.json").Hash -ne $prior.corpus_manifest_sha256) { throw 'Corpus hash mismatch' }
-    $runnerName = if ($WriterProbe) { 'run_next_windows_writer_probe.py' } else { 'run_next_windows_rwp_focus.py' }
+    $runnerName = 'run_next_windows_rwp_focus.py'
     $runner = "$tooling/$runnerName"
     Copy-Item -LiteralPath $runner,"$matrix/run_windows_matrix.py" -Destination $scratch
     Get-FileHash -LiteralPath $PSCommandPath,$runner,"$matrix/run_windows_matrix.py",$historical,$fixture |
         ForEach-Object { '{0}  {1}' -f $_.Hash.ToLowerInvariant(),$_.Path } |
         Set-Content -Encoding ascii "$out/runner-sha256.txt"
-    if ($LocalizeSeparate74 -or $WriterProbe) { Copy-Item -LiteralPath $PSCommandPath,$runner -Destination $out }
+    if ($LocalizeSeparate74) { Copy-Item -LiteralPath $PSCommandPath,$runner -Destination $out }
     $arguments = @('-B',"$scratch/$runnerName",'--tooling',"$source/development/tooling",
         '--router',$router,'--wheel',$wheel,'--corpus',$corpus,'--out',$out,'--historical',$historical,'--fixture',$fixture,'--commit',$commit)
     if ($LocalizeSeparate74) { $arguments += '--localize-separate-74' }
-    if ($DecodePair) { $arguments += @('--decode-pair',$DecodePair) }
     Run $python $arguments
 } finally {
     Remove-Item -LiteralPath $scratch -Recurse -Force

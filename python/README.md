@@ -6,7 +6,7 @@ The standalone `yami` command, `python -m yami.cli`, `yami.cli.launch` and `yami
 
 ## Test the standalone profile
 
-Use the standalone test list in [Linux CI](../.github/workflows/linux-ci.yml) or [Windows CI](../.github/workflows/windows-ci.yml). `test_native_smoke.py`, `test_startup_config.py`, `test_diagnostics.py`, and the `examples/run_routed_smoke.py` and `examples/run_scripted_smoke.py` scripts exercise the separate `router_native` profile, which is not included in the `yami` wheel. Running all of `python/tests` against only that wheel is not a standalone test command.
+Use the standalone test commands in [Linux CI](../.github/workflows/linux-ci.yml) or [Windows CI](../.github/workflows/windows-ci.yml). Older `router_native` notes (`test_native_smoke.py`, `test_startup_config.py`, `test_diagnostics.py`, and `examples/run_*_smoke.py`) describe a separate profile, not commands for this package.
 
 Run `smoke_router_next.py`, `smoke_reconnect_next.py` and `smoke_first_turn_next.py` with the matching router executable. CI copies the smoke files and `examples/` to an isolated directory to exercise the installed wheel. Use `next-minimal.json`, `next-full.json` and `next-monitor.json` with this checkout.
 

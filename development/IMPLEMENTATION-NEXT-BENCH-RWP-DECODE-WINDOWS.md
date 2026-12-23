@@ -8,7 +8,7 @@
 
 Общий QPC (`perf_counter_ns`) на этом Windows хосте позволяет сравнить submit → вход worker, строгий decode, выход worker → возврат в async-задачу. Краевые интервалы учитывают IPC вместе с очередью executor, сериализацией/десериализацией и планированием; это не чистое время IPC. State throughput считается по успешным terminal-отметкам штатного драйвера и полным protobuf-размерам кадров, отдельно внутри плановых 10/30 с и с drain. Для publish замеряются `write` → post → callback → возврат writer по тому же Future, что и в [предыдущей пробе](IMPLEMENTATION-NEXT-BENCH-RWP-WRITER.md). Первая ошибка упорядочена по `at_ns + elapsed_ns`.
 
-Команда из detached worktree исходной базы `18e93e4` (перед запуском перенести три диагностических скрипта из коммита этого отчёта в рабочие файлы, сохранив HEAD исходной базы): `powershell.exe -NoProfile -ExecutionPolicy Bypass -File .\development\tooling\invoke_next_windows_rwp_focus.ps1 -OutputDirectory <новый-каталог> -WriterProbe -DecodePair forward`. Для обратного порядка использовать `reverse`. Пробный Windows spawn (без роутера) проверил равенство строгого decode и порядок меток между процессами; это не измерение RWP.
+Исторический запуск выполнялся из detached worktree исходной базы `18e93e4` с writer/decode probe. Эти одноразовые диагностические скрипты удалены из рабочего дерева; отчёт сохраняется как историческая запись и не является текущей командой запуска. Пробный Windows spawn (без роутера) проверил равенство строгого decode и порядок меток между процессами; это не измерение RWP.
 
 ## Прямая пара: thread → process
 
