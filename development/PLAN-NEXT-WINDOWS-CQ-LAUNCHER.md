@@ -1,7 +1,0 @@
-# Module: validate a short-path launcher for the exact Windows CQ wheel
-
-Read `RESULT-NEXT-WINDOWS-CQ-RECOVERY.md`, `PLAN-NEXT-WINDOWS-CQ-PROBE.md`, and the archived transcripts. The direct compiler probe passed; the remaining question is whether the actual setuptools build can keep drive-qualified/short object and temporary paths. Windows build slot is available for this module. Keep C: untouched for build scratch.
-
-- [x] Check current free capacity and estimate peak build footprint from archived evidence. Stage the preserved exact sdist and patch in a short, unique E: path and create an isolated, reproducible launcher. Ensure intermediate/temp/output paths are also short; verify the actual generated `/Fo` and response-file arguments. Do not relax dependency versions or alter the candidate, official wheel, or machine-wide configuration.
-- [x] Prove the corrected launcher through setuptools with representative patched C/C++ translation units. If its invocation and measured disk needs allow, run one bounded full build with a monitored free-space reserve. Otherwise record the exact hard requirement and evaluate a feasible native diagnostic alternative against the same pre-GIL evidence boundary.
-- [x] If the wheel links, run serial idle control and the scoped worst-cell diagnostic if the control passes. Record artifacts, exact commands, timestamps, outcomes and cleanup in `RESULT-NEXT-WINDOWS-CQ-LAUNCHER.md`; mark steps here. Keep logs; clean task-owned cache, including after each Rust build. No pushes. (Not reached: no wheel linked.)

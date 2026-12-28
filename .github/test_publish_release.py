@@ -10,13 +10,14 @@ from publish_release import ASSETS, publish
 
 
 REPOSITORY = "example/router"
-TAG = "v1.2.3"
+TAG = "v0.3.0"
 SHA = "a" * 40
 RELEASE = {"id": 17, "tag_name": TAG, "draft": True}
 LINUX = "yami-router-linux-x86_64.tar.gz"
 WINDOWS = "yami-router-windows-x86_64.zip"
 EXPECTED = {LINUX, WINDOWS, f"{LINUX}.sha256", f"{WINDOWS}.sha256",
-            "router_link_next.proto", "routerlink-next-reference.md", "MODULE-GUIDE.md"}
+             "router_transition.proto", "router-transition-reference.md",
+             "release-bundle-manifest.json"}
 
 
 class FakeAPI:
@@ -116,7 +117,7 @@ class PublishTests(unittest.TestCase):
 
     def test_interrupted_upload_preserves_draft_and_resumes_by_id(self):
         api = FakeAPI(self.files)
-        idl = "router_link_next.proto"
+        idl = "router_transition.proto"
         uploaded = ASSETS[:ASSETS.index(idl) + 1]
         api.fail_after = ("upload", idl)
         with self.assertRaises(subprocess.CalledProcessError):
@@ -166,8 +167,8 @@ class PublishTests(unittest.TestCase):
         self.assertEqual(api.writes, [])
 
     def test_draft_with_conflicting_asset_refuses_writes(self):
-        api = FakeAPI(self.files, draft=True, present=("MODULE-GUIDE.md",))
-        api.assets["MODULE-GUIDE.md"]["digest"] = api.digest(b"different")
+        api = FakeAPI(self.files, draft=True, present=("router_transition.proto",))
+        api.assets["router_transition.proto"]["digest"] = api.digest(b"different")
         with self.assertRaisesRegex(ValueError, "content differs"):
             self.run_publish(api)
         self.assertEqual(api.writes, [])
@@ -203,14 +204,14 @@ class PublishTests(unittest.TestCase):
         self.assertEqual(api.writes, [])
 
     def test_v1_staging_is_rejected_before_api_calls(self):
-        (self.dist / "router_link_next.proto").rename(self.dist / "router_link.proto")
-        (self.dist / "routerlink-next-reference.md").unlink()
+        (self.dist / "router_transition.proto").rename(self.dist / "router_link.proto")
+        (self.dist / "router-transition-reference.md").unlink()
 
         def unexpected_call(*args):
             self.fail(f"API called for incompatible staged assets: {args}")
 
         with self.assertRaisesRegex(
-            ValueError, r"missing: router_link_next\.proto, routerlink-next-reference\.md; "
+            ValueError, r"missing: router-transition-reference\.md, router_transition\.proto; "
                         r"unexpected: router_link\.proto",
         ):
             self.run_publish(unexpected_call)

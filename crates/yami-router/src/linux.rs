@@ -17,6 +17,7 @@ fn arm_parent(expected: libc::pid_t) -> io::Result<()> {
 
 pub fn prepare() -> Result<(), Box<dyn std::error::Error>> {
     let expected = std::env::args()
+        .filter(|arg| arg != "--transition-dev")
         .nth(1)
         .ok_or("expected parent PID required")?
         .parse()?;

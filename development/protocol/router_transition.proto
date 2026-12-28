@@ -1,0 +1,167 @@
+syntax = "proto3";
+
+package yami.router.transition;
+
+// The transition protocol is intentionally separate from router_link_next.proto.
+service RouterTransition {
+  rpc Connect(stream ClientFrame) returns (stream ServerFrame);
+}
+
+message ClientFrame {
+  uint64 request_id = 1;
+  reserved 9, 10;
+  reserved "call", "call_complete";
+  oneof body {
+    Handshake handshake = 2;
+    Register register = 3;
+    ModuleReady module_ready = 4;
+    StateRead read = 5;
+    AtomicWrite write = 6;
+    ReadCancel read_cancel = 7;
+    Publish publish = 8;
+    ControllerCommand controller = 11;
+    UploadPart upload_part = 12;
+    CheckpointResponse checkpoint = 13;
+    RestoreAck restore = 14;
+    MigrationProposal migration_proposal = 15;
+    MigrationDecision migration_decision = 16;
+    CheckpointResponse checkpoint_response = 17;
+  }
+}
+
+message ServerFrame {
+  uint64 request_id = 1;
+  reserved 9, 11, 13;
+  reserved "call", "invoke", "executor_complete";
+  oneof body {
+    HandshakeAck handshake = 2;
+    RegistrationResult registration = 3;
+    ModuleReadyAck module_ready = 4;
+    ReadPart read_part = 5;
+    OperationTerminal terminal = 6;
+    ReadCancelAck read_cancel = 7;
+    PublishResult publish = 8;
+    ControllerEvent controller = 10;
+    ReadStale read_stale = 12;
+    CheckpointRequest checkpoint = 14;
+    RestoreOffer restore = 15;
+    MigrationCandidate migration = 16;
+    PeerSnapshot peer_snapshot = 17;
+    PeerChanged peer_changed = 18;
+    Delivery delivery = 19;
+    MigrationReview migration_review = 20;
+  }
+}
+
+enum ParticipantRole { PARTICIPANT_ROLE_UNSPECIFIED = 0; MODULE = 1; CONTROLLER = 2; }
+enum RegistrationState { REGISTRATION_STATE_UNSPECIFIED = 0; REGISTERED = 1; READY = 2; PAUSED = 3; STOPPED = 4; }
+enum StatusCode {
+  STATUS_CODE_UNSPECIFIED = 0; OK = 1; INVALID_ARGUMENT = 2; UNAUTHENTICATED = 3;
+  PERMISSION_DENIED = 4; CONFLICT = 5; NOT_FOUND = 6; NOT_READY = 7;
+  CANCELLED = 8; STORAGE_ERROR = 9; RESOURCE_EXHAUSTED = 10; UNKNOWN_OUTCOME = 11;
+  RETRY_EXHAUSTED = 12; VALIDATION_FAILED = 13; APPLICATION_FAILED = 14;
+}
+enum PathKind { PATH_KIND_UNSPECIFIED = 0; KEY = 1; ARRAY_INDEX = 2; ANY_KEY = 3; }
+enum WriteKind { WRITE_KIND_UNSPECIFIED = 0; MERGE = 1; REPLACE = 2; DELETE = 3; }
+enum TerminalKind { TERMINAL_KIND_UNSPECIFIED = 0; SUCCEEDED = 1; FAILED = 2; CANCELLED_TERMINAL = 3; UNKNOWN = 4; }
+enum ControllerCommandKind { CONTROLLER_COMMAND_KIND_UNSPECIFIED = 0; PAUSE = 1; RESUME = 2; STOP = 3; COPY = 4; MOVE = 5; REMOVE_MODULE = 6; ADMIT_CANDIDATE = 7; REJECT_CANDIDATE = 8; REQUEST_CANDIDATE = 9; }
+enum DenialReason { DENIAL_REASON_UNSPECIFIED = 0; NOT_DECLARED = 1; RULE_FORBIDS = 2; NOT_DECLARED_AND_RULE_FORBIDS = 3; }
+enum ControllerState { CONTROLLER_STATE_UNSPECIFIED = 0; CONTROLLER_RUNNING = 1; CONTROLLER_PAUSING = 2; CONTROLLER_STOPPED = 3; CONTROLLER_PAUSE_FAILED = 4; }
+enum CandidateState { CANDIDATE_STATE_UNSPECIFIED = 0; WAITING_APPROVAL = 1; APPROVED = 2; REJECTED = 3; MIGRATION_FAILED = 4; }
+// An unspecified policy inherits from the closest containing rule. The other
+// values are explicit and mutually exclusive lifecycle outcomes.
+enum BranchRetention { BRANCH_RETENTION_UNSPECIFIED = 0; BRANCH_KEEP = 1; BRANCH_ARCHIVE = 2; BRANCH_DELETE = 3; }
+
+message Handshake { string participant_id = 1; bytes credential = 2; ParticipantRole role = 3; }
+message HandshakeAck { uint64 connection_generation = 1; StatusCode status = 2; string detail = 3; }
+
+message PathStep { PathKind kind = 1; string key = 2; uint64 index = 3; }
+message Path { repeated PathStep steps = 1; }
+message OptionalBool { bool value = 1; bool present = 2; }
+message BranchRule {
+  OptionalBool readable = 1;
+  OptionalBool writable = 2;
+  OptionalBool archive_on_disconnect = 3;
+  OptionalBool restore_on_reconnect = 4;
+  // Additive replacement for the legacy archive/restore booleans.
+  BranchRetention retention = 5;
+}
+message BranchOverride { Path path = 1; BranchRule rule = 2; }
+message Ownership { repeated Path roots = 1; repeated Path readable = 2; repeated Path subscriptions = 3; BranchRule default_rule = 4; repeated BranchOverride overrides = 5; reserved 6; reserved "operations"; }
+message VersionSet { string code_version = 1; repeated string compatible_data_versions = 2; repeated string migratable_data_versions = 3; }
+message InitialValue { Path path = 1; bytes json = 2; }
+message Register { string module_id = 1; Ownership ownership = 2; VersionSet versions = 3; repeated InitialValue initial_values = 4; }
+message RegistrationResult { StatusCode status = 1; RegistrationState state = 2; string detail = 3; repeated bytes archived_json = 4; repeated string data_versions = 5; }
+message ModuleReady { reserved 1; reserved "operations"; }
+message ModuleReadyAck { StatusCode status = 1; RegistrationState state = 2; }
+
+message StateRead { repeated Path selectors = 1; }
+message SelectorResult { uint64 selector_index = 1; Path selector = 2; bytes json = 3; bool absent = 4; repeated Denial denial = 5; repeated SparseArrayEntry sparse_array = 6; }
+message Denial { Path path = 1; DenialReason reason = 2; }
+message SparseArrayEntry { uint64 index = 1; bytes json = 2; }
+// A complete logical read result. It is serialized as a unit when a result is
+// split across ReadPart.result_bytes; it is not a JSON fragment.
+message ReadEnvelope { repeated SelectorResult results = 1; }
+message ReadPart {
+  uint64 attempt = 1;
+  uint64 part = 2;
+  uint64 total_parts = 3;
+  // Present for an inline part. Kept for compatibility with early prototypes.
+  repeated SelectorResult results = 4 [deprecated = true];
+  // Serialized ReadEnvelope, split only on byte boundaries.
+  bytes result_bytes = 5;
+  uint64 result_offset = 6;
+  uint64 result_total = 7;
+}
+message ReadCancel { uint64 target_request_id = 1; }
+message ReadCancelAck { StatusCode status = 1; }
+message AtomicEdit { WriteKind kind = 1; Path path = 2; bytes json = 3; uint64 edit_index = 4; }
+message WriteEnvelope { repeated AtomicEdit edits = 1; }
+message AtomicWrite {
+  // Inline writes use the generated envelope. `edits` is retained only for
+  // decoding pre-envelope transition fixtures.
+  repeated AtomicEdit edits = 1 [deprecated = true];
+  uint64 upload_bytes = 2;
+  uint64 upload_id = 3;
+  WriteEnvelope envelope = 4;
+}
+// Upload parts are contiguous, zero based, non-empty, and sum exactly to
+// AtomicWrite.upload_bytes. Only the final part has last=true.
+message UploadPart {
+  uint64 upload_id = 1;
+  uint64 index = 2;
+  bytes data = 3;
+  bool last = 4;
+  uint64 total_bytes = 5;
+}
+message OperationTerminal {
+  TerminalKind kind = 1;
+  StatusCode status = 2;
+  uint64 attempt = 3;
+  string detail = 4;
+  repeated TerminalFailure rejected_edits = 5;
+}
+message TerminalFailure { StatusCode status = 1; uint64 edit_index = 2; string detail = 3; }
+message Publish { Path path = 1; bytes json = 2; }
+message PublishResult { StatusCode status = 1; uint64 queued = 2; }
+
+message PeerRef { string participant_id = 1; uint64 connection_generation = 2; }
+
+message ControllerCommand { ControllerCommandKind kind = 1; string module_id = 2; string copy_target = 3; bytes candidate_json = 4; string proposal_id = 5; uint64 module_generation = 6; uint64 controller_generation = 7; }
+message ControllerEvent { StatusCode status = 1; RegistrationState state = 2; string module_id = 3; string detail = 4; bytes checkpoint_json = 5; ControllerState controller_state = 6; }
+message PeerPresence { PeerRef peer = 1; RegistrationState state = 2; reserved 3; reserved "operations"; }
+message PeerSnapshot { uint64 connection_generation = 1; repeated PeerPresence peers = 2; }
+message PeerChanged { PeerPresence peer = 1; uint64 sequence = 2; }
+message Delivery { PeerRef sender = 1; Path subscription = 2; bytes json = 3; }
+message ReadStale { uint64 attempt = 1; string detail = 2; }
+message CheckpointRequest { string checkpoint_id = 1; uint64 connection_generation = 2; }
+message CheckpointResponse { oneof response { bytes checkpoint_json = 1; bool no_checkpoint = 2; } string checkpoint_id = 3; string format_version = 4; }
+// CheckpointData preserves the difference between an omitted checkpoint and a
+// present, empty checkpoint. format_version travels with the selected value.
+message CheckpointData { oneof value { bytes checkpoint_json = 1; bool no_checkpoint = 2; } string format_version = 3; }
+message RestoreOffer { string checkpoint_id = 1; uint64 connection_generation = 2; bytes checkpoint_json = 3; CheckpointData checkpoint = 4; }
+message RestoreAck { string checkpoint_id = 1; uint64 connection_generation = 2; StatusCode status = 3; }
+message MigrationProposal { string proposal_id = 1; string module_id = 2; repeated InitialValue current_values = 3; repeated InitialValue proposed_values = 4; VersionSet proposed_versions = 5; bytes proposed_checkpoint = 6; CheckpointData checkpoint = 7; Ownership proposed_ownership = 8; uint64 module_generation = 9; uint64 controller_generation = 10; }
+message MigrationDecision { string proposal_id = 1; bool approve = 2; string reason = 3; string module_id = 4; uint64 module_generation = 5; uint64 controller_generation = 6; }
+message MigrationCandidate { string proposal_id = 1; string module_id = 2; CandidateState state = 3; repeated string source_versions = 4; repeated InitialValue router_input = 5; bytes router_checkpoint = 6; CheckpointData checkpoint = 7; }
+message MigrationReview { string proposal_id = 1; Ownership proposed_ownership = 2; VersionSet proposed_versions = 3; repeated InitialValue proposed_values = 4; bytes proposed_checkpoint = 5; CheckpointData checkpoint = 6; }

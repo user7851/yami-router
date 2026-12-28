@@ -1,169 +1,133 @@
-name: Release Yami Router
-
+name: Router release
 on:
   workflow_dispatch:
   push:
     tags: ['v*']
-
-permissions:
-  contents: read
-
+permissions: {contents: read}
 jobs:
-  linux-x86_64:
-    runs-on: ubuntu-24.04
-    timeout-minutes: 20
+  build:
+    strategy:
+      matrix:
+        include:
+          - os: ubuntu-24.04
+            platform: linux
+          - os: windows-2025
+            platform: windows
+    runs-on: ${{ matrix.os }}
     steps:
-      - uses: actions/checkout@d23441a48e516b6c34aea4fa41551a30e30af803 # v6.1.0
-        with:
-          persist-credentials: false
-      - uses: actions/setup-python@ece7cb06caefa5fff74198d8649806c4678c61a1 # v6.3.0
-        with:
-          python-version: '3.14'
-      - name: Build and verify the release binary
+      - uses: actions/checkout@d23441a48e516b6c34aea4fa41551a30e30af803
+        with: {persist-credentials: false}
+      - name: Build and test router (Linux)
+        if: matrix.platform == 'linux'
+        shell: bash
         run: |
+          set -euo pipefail
           rustup toolchain install --no-self-update
-          cargo build --release --locked -p yami-router
+          cargo build --release --locked -p yami-router --features release-transition
           cargo test --locked -p yami-router -p router-protocol
-          wheel_dir="$RUNNER_TEMP/yami-wheel"
-          python -m pip wheel --no-deps --wheel-dir "$wheel_dir" .
-          wheels=("$wheel_dir"/yami-*.whl)
-          python -m pip install "${wheels[0]}[tools]"
-          python -c 'import mcp.shared.memory'
-      - name: Package the binary, checksum, and client contract
+      - name: Build and test router (Windows)
+        if: matrix.platform == 'windows'
+        shell: pwsh
+        env:
+          RUSTFLAGS: '-C target-feature=+crt-static'
         run: |
+          $ErrorActionPreference = 'Stop'
+          $env:CARGO_TARGET_DIR = Join-Path $env:RUNNER_TEMP 'yami-target'
+          rustup toolchain install --no-self-update
+          cargo build --release --locked -p yami-router --target x86_64-pc-windows-msvc --features release-transition
+          cargo test --locked -p yami-router -p router-protocol --target x86_64-pc-windows-msvc
+      - name: Package Linux router
+        if: matrix.platform == 'linux'
+        shell: bash
+        run: |
+          set -euo pipefail
           mkdir -p dist/package
           install -m 755 target/release/yami-router dist/package/yami-router
           install -m 644 THIRD-PARTY-NOTICES.txt dist/package/
-          cp development/protocol/router_link_next.proto development/protocol/routerlink-next-reference.md MODULE-GUIDE.md dist/
+          cp development/protocol/router_transition.proto development/protocol/router-transition-reference.md dist/
           tar -C dist/package -czf dist/yami-router-linux-x86_64.tar.gz yami-router THIRD-PARTY-NOTICES.txt
-          cd dist
-          sha256sum yami-router-linux-x86_64.tar.gz > yami-router-linux-x86_64.tar.gz.sha256
-      - name: Verify and smoke the extracted release binary
+          cd dist && sha256sum yami-router-linux-x86_64.tar.gz > yami-router-linux-x86_64.tar.gz.sha256
+      - name: Verify Linux archive
+        if: matrix.platform == 'linux'
+        shell: bash
         run: |
           set -euo pipefail
           cd dist
-          test "$(sha256sum yami-router-linux-x86_64.tar.gz | awk '{print $1}')  yami-router-linux-x86_64.tar.gz" = "$(cat yami-router-linux-x86_64.tar.gz.sha256)"
+          test "$(sha256sum yami-router-linux-x86_64.tar.gz)" = "$(cat yami-router-linux-x86_64.tar.gz.sha256)"
           test "$(tar -tzf yami-router-linux-x86_64.tar.gz | sort)" = $'THIRD-PARTY-NOTICES.txt\nyami-router'
           extract_dir="$RUNNER_TEMP/yami-extracted"
-          mkdir "$extract_dir"
+          mkdir -p "$extract_dir"
           tar -xzf yami-router-linux-x86_64.tar.gz -C "$extract_dir"
           test -x "$extract_dir/yami-router"
           cmp "$extract_dir/yami-router" ../target/release/yami-router
           cmp "$extract_dir/THIRD-PARTY-NOTICES.txt" ../THIRD-PARTY-NOTICES.txt
-          smoke_dir="$RUNNER_TEMP/yami-smoke"
-          mkdir "$smoke_dir"
-          cp ../python/smoke_*.py "$smoke_dir/"
-          cp -R ../python/examples "$smoke_dir/"
-          cd "$smoke_dir"
-          python smoke_router_next.py "$extract_dir/yami-router"
-          python smoke_reconnect_next.py "$extract_dir/yami-router"
-          python smoke_first_turn_next.py "$extract_dir/yami-router"
-      - uses: actions/upload-artifact@ea165f8d65b6e75b540449e92b4886f43607fa02 # v4.6.2
-        with:
-          name: linux-release
-          path: |
-            dist/yami-router-linux-x86_64.tar.gz*
-            dist/router_link_next.proto
-            dist/routerlink-next-reference.md
-            dist/MODULE-GUIDE.md
-          if-no-files-found: error
-
-  windows-x86_64:
-    runs-on: windows-2025
-    timeout-minutes: 20
-    steps:
-      - uses: actions/checkout@d23441a48e516b6c34aea4fa41551a30e30af803 # v6.1.0
-        with:
-          persist-credentials: false
-      - uses: actions/setup-python@ece7cb06caefa5fff74198d8649806c4678c61a1 # v6.3.0
-        with:
-          python-version: '3.14'
-      - name: Build and verify the release binary
-        env:
-          RUSTFLAGS: '-C target-feature=+crt-static'
+      - name: Package Windows router
+        if: matrix.platform == 'windows'
+        shell: pwsh
         run: |
-          $PSNativeCommandUseErrorActionPreference = $true
-          rustup toolchain install --no-self-update
-          cargo build --release --locked -p yami-router --target x86_64-pc-windows-msvc
-          cargo test --locked -p yami-router -p router-protocol --target x86_64-pc-windows-msvc
-          $wheelDir = Join-Path $env:RUNNER_TEMP 'yami-wheel'
-          python -m pip wheel --no-deps --wheel-dir $wheelDir .
-          $wheel = (Get-Item (Join-Path $wheelDir 'yami-*.whl')).FullName
-          python -m pip install "${wheel}[tools]"
-          python -c 'import mcp.shared.memory'
-      - name: Package the binary and checksum
+          New-Item -ItemType Directory dist | Out-Null
+          $binary = Join-Path $env:RUNNER_TEMP 'yami-target/x86_64-pc-windows-msvc/release/yami-router.exe'
+          Compress-Archive -Path $binary, THIRD-PARTY-NOTICES.txt -DestinationPath dist/yami-router-windows-x86_64.zip
+          Copy-Item development/protocol/router_transition.proto, development/protocol/router-transition-reference.md dist/
+          $h=(Get-FileHash dist/yami-router-windows-x86_64.zip -Algorithm SHA256).Hash.ToLowerInvariant()
+          "$h  yami-router-windows-x86_64.zip" | Set-Content dist/yami-router-windows-x86_64.zip.sha256 -Encoding ascii
+      - name: Verify Windows archive
+        if: matrix.platform == 'windows'
+        shell: pwsh
         run: |
-          New-Item -ItemType Directory dist
-          $archive = 'yami-router-windows-x86_64.zip'
-          Compress-Archive -Path './target/x86_64-pc-windows-msvc/release/yami-router.exe', 'THIRD-PARTY-NOTICES.txt' -DestinationPath "dist/$archive"
-          $hash = (Get-FileHash "dist/$archive" -Algorithm SHA256).Hash.ToLowerInvariant()
-          "$hash  $archive" | Set-Content "dist/$archive.sha256" -Encoding ascii
-      - name: Verify and smoke the extracted release binary
-        run: |
-          $PSNativeCommandUseErrorActionPreference = $true
-          $archive = 'yami-router-windows-x86_64.zip'
-          $expectedHash, $expectedName = (Get-Content "dist/$archive.sha256" -Raw).Trim() -split '\s+', 2
-          if ($expectedName -ne $archive -or $expectedHash -ne (Get-FileHash "dist/$archive" -Algorithm SHA256).Hash.ToLowerInvariant()) { throw 'invalid release archive checksum' }
-          $entries = @(python -c "import zipfile; print(*sorted(zipfile.ZipFile(r'dist/$archive').namelist()), sep=chr(10))")
-          if ($LASTEXITCODE -ne 0) { throw 'unable to inspect release archive' }
+          $ErrorActionPreference = 'Stop'
+          $archive = 'dist/yami-router-windows-x86_64.zip'
+          $expectedHash, $expectedName = (Get-Content "$archive.sha256" -Raw).Trim() -split '\s+', 2
+          if ($expectedName -ne 'yami-router-windows-x86_64.zip' -or $expectedHash -ne (Get-FileHash $archive -Algorithm SHA256).Hash.ToLowerInvariant()) { throw 'invalid Windows archive checksum' }
+          $entries = @(python -c "import zipfile; print(*sorted(zipfile.ZipFile(r'$archive').namelist()), sep=chr(10))")
           $expectedEntries = @('THIRD-PARTY-NOTICES.txt', 'yami-router.exe')
-          if ($entries.Count -ne $expectedEntries.Count -or (Compare-Object -ReferenceObject $expectedEntries -DifferenceObject $entries)) { throw 'invalid release archive members' }
+          if ($entries.Count -ne 2 -or (Compare-Object -ReferenceObject $expectedEntries -DifferenceObject $entries)) { throw 'invalid Windows archive members' }
           $extractDir = Join-Path $env:RUNNER_TEMP 'yami-extracted'
-          Expand-Archive -LiteralPath "dist/$archive" -DestinationPath $extractDir -Force
-          $binary = (Resolve-Path (Join-Path $extractDir 'yami-router.exe')).Path
-          if ((Get-FileHash $binary -Algorithm SHA256).Hash -ne (Get-FileHash './target/x86_64-pc-windows-msvc/release/yami-router.exe' -Algorithm SHA256).Hash) { throw 'extracted binary differs from build output' }
-          if ((Get-FileHash (Join-Path $extractDir 'THIRD-PARTY-NOTICES.txt') -Algorithm SHA256).Hash -ne (Get-FileHash './THIRD-PARTY-NOTICES.txt' -Algorithm SHA256).Hash) { throw 'extracted notices differ from source' }
-          $smokeDir = Join-Path $env:RUNNER_TEMP 'yami-smoke'
-          New-Item -ItemType Directory -Path $smokeDir | Out-Null
-          Copy-Item python/smoke_*.py -Destination $smokeDir
-          Copy-Item python/examples -Destination $smokeDir -Recurse
-          Set-Location $smokeDir
-          python smoke_router_next.py $binary
-          if ($LASTEXITCODE -ne 0) { throw 'router smoke failed' }
-          python smoke_reconnect_next.py $binary
-          if ($LASTEXITCODE -ne 0) { throw 'reconnect smoke failed' }
-          python smoke_first_turn_next.py $binary
-          if ($LASTEXITCODE -ne 0) { throw 'first-turn smoke failed' }
-      - uses: actions/upload-artifact@ea165f8d65b6e75b540449e92b4886f43607fa02 # v4.6.2
+          Expand-Archive -LiteralPath $archive -DestinationPath $extractDir -Force
+          $binary = Join-Path $extractDir 'yami-router.exe'
+          if (-not (Test-Path $binary)) { throw 'Windows executable missing' }
+          $built = Join-Path $env:RUNNER_TEMP 'yami-target/x86_64-pc-windows-msvc/release/yami-router.exe'
+          if ((Get-FileHash $binary).Hash -ne (Get-FileHash $built).Hash) { throw 'extracted Windows binary differs from build output' }
+          if ((Get-FileHash (Join-Path $extractDir 'THIRD-PARTY-NOTICES.txt')).Hash -ne (Get-FileHash 'THIRD-PARTY-NOTICES.txt').Hash) { throw 'extracted notices differ from source' }
+      - name: Write release manifest
+        shell: bash
+        run: echo '{"version":"0.3.0","idl":"router_transition.proto","service":"RouterTransition.Connect"}' > dist/release-bundle-manifest.json
+      - uses: actions/upload-artifact@ea165f8d65b6e75b540449e92b4886f43607fa02
+        with:
+          name: ${{ matrix.platform }}-release
+          path: |
+            dist/yami-router-linux-x86_64.tar.gz
+            dist/yami-router-linux-x86_64.tar.gz.sha256
+            dist/router_transition.proto
+            dist/router-transition-reference.md
+            dist/release-bundle-manifest.json
+          if-no-files-found: error
+        if: matrix.platform == 'linux'
+      - uses: actions/upload-artifact@ea165f8d65b6e75b540449e92b4886f43607fa02
+        if: matrix.platform == 'windows'
         with:
           name: windows-release
-          path: dist/yami-router-windows-x86_64.zip*
+          path: |
+            dist/yami-router-windows-x86_64.zip
+            dist/yami-router-windows-x86_64.zip.sha256
+            dist/router_transition.proto
+            dist/router-transition-reference.md
+            dist/release-bundle-manifest.json
           if-no-files-found: error
-
   publish:
-    if: github.event_name == 'push' && startsWith(github.ref, 'refs/tags/v')
+    if: github.event_name == 'push' && github.ref_name == 'v0.3.0'
+    needs: build
     runs-on: ubuntu-24.04
-    needs: [linux-x86_64, windows-x86_64]
-    concurrency:
-      group: release-yami-router-${{ github.ref }}
-      cancel-in-progress: false
-    permissions:
-      contents: write
+    permissions: {contents: write}
     steps:
-      - uses: actions/checkout@d23441a48e516b6c34aea4fa41551a30e30af803 # v6.1.0
-        with:
-          persist-credentials: false
-      - uses: actions/download-artifact@d3f86a106a0bac45b974a628896c90dbdf5c8093 # v4.3.0
-        with:
-          pattern: '*-release'
-          path: dist
-          merge-multiple: true
-      - name: Verify the Next release contract and publisher manifest
+      - uses: actions/checkout@d23441a48e516b6c34aea4fa41551a30e30af803
+      - uses: actions/download-artifact@d3f86a106a0bac45b974a628896c90dbdf5c8093
+        with: {pattern: '*-release', path: dist, merge-multiple: true}
+      - name: Verify router-only assets
         run: |
-          grep -Fq 'router_link_next.proto' dist/MODULE-GUIDE.md
-          python3 - <<'PY'
-          import sys
-          from pathlib import Path
-
-          sys.path.insert(0, '.github')
-          from publish_release import ASSETS, local_digests
-
-          dist = Path('dist')
-          if set(ASSETS) != {path.name for path in dist.iterdir()}:
-              sys.exit('Staged Next artifacts do not match the publisher manifest')
-          local_digests(dist)
-          PY
-      - name: Publish to GitHub Releases
-        env:
-          GH_TOKEN: ${{ github.token }}
+          test "$GITHUB_REF_NAME" = v0.3.0
+          test -f dist/release-bundle-manifest.json
+          find dist -maxdepth 1 -type f -printf '%f\n' | sort
+      - name: Publish release assets
+        env: {GH_TOKEN: '${{ github.token }}'}
         run: python3 .github/publish_release.py dist

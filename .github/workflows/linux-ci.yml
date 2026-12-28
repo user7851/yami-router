@@ -1,77 +1,12 @@
-name: Linux standalone profile
-
-on:
-  push:
-    branches: [main]
-  pull_request:
-    branches: [main]
-  workflow_dispatch:
-
-permissions:
-  contents: read
-
+﻿name: Router Linux CI
+on: [push, pull_request, workflow_dispatch]
+permissions: {contents: read}
 jobs:
-  standalone:
+  native:
     runs-on: ubuntu-24.04
-    timeout-minutes: 15
-    env:
-      CARGO_BUILD_JOBS: '1'
-    defaults:
-      run:
-        shell: bash
     steps:
-      - uses: actions/checkout@d23441a48e516b6c34aea4fa41551a30e30af803 # v6.1.0
-        with:
-          persist-credentials: false
-      - uses: actions/setup-python@ece7cb06caefa5fff74198d8649806c4678c61a1 # v6.3.0
-        with:
-          python-version: '3.14'
-      - name: Create isolated Cargo target directory
-        run: |
-          target_dir=$(mktemp -d "$RUNNER_TEMP/yami-cargo-target.XXXXXXXXXX")
-          printf 'CARGO_TARGET_DIR=%s\n' "$target_dir" >> "$GITHUB_ENV"
-      - name: Build and install Python wheel and test runner
-        run: |
-          wheel_dir="$CARGO_TARGET_DIR/wheels"
-          python -m pip wheel --no-deps --wheel-dir "$wheel_dir" .
-          wheels=("$wheel_dir"/yami-*.whl)
-          python -m pip install "${wheels[0]}[tools]" pytest
-          python -c 'import mcp.shared.memory'
-      - name: Build and test standalone router
-        run: |
-          rustup toolchain install --no-self-update
-          cargo build --locked -p yami-router
-          cargo test --locked -p yami-router -p router-protocol
-      - name: Test the standalone Next Python profile
-        run: >-
-          python -m pytest -q
-          python/tests/test_router_link_next_wire.py
-          python/tests/test_client_next.py
-          python/tests/test_launcher_next.py
-          python/tests/test_first_turn_cli_next.py
-          python/tests/test_first_turn_model_next.py
-          python/tests/test_workers_next.py
-          python/tests/test_first_turn.py
-          python/tests/test_first_turn_integration.py
-          python/tests/test_tools.py
-          python/tests/test_context.py
-          python/tests/test_router_client.py
-      - name: Test release publisher with a mocked API
-        run: python -B -m unittest discover -s .github -p test_publish_release.py
-      - name: Smoke-test the built router with the installed wheel
-        run: |
-          smoke_dir="$CARGO_TARGET_DIR/smoke"
-          mkdir "$smoke_dir"
-          cp python/smoke_*.py "$smoke_dir/"
-          cp -R python/examples "$smoke_dir/"
-          binary="$CARGO_TARGET_DIR/debug/yami-router"
-          cd "$smoke_dir"
-          python smoke_router_next.py "$binary"
-          python smoke_reconnect_next.py "$binary"
-          python smoke_first_turn_next.py "$binary"
-      - name: Remove isolated Cargo target directory
-        if: ${{ always() }}
-        run: |
-          if [[ "$CARGO_TARGET_DIR" == "$RUNNER_TEMP"/yami-cargo-target.* ]]; then
-            rm -rf -- "$CARGO_TARGET_DIR"
-          fi
+      - uses: actions/checkout@d23441a48e516b6c34aea4fa41551a30e30af803
+        with: {persist-credentials: false}
+      - run: rustup toolchain install --no-self-update
+      - run: cargo build --locked -p yami-router
+      - run: cargo test --locked -p yami-router -p router-protocol

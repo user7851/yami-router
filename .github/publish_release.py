@@ -13,9 +13,9 @@ ARCHIVES = ("yami-router-linux-x86_64.tar.gz", "yami-router-windows-x86_64.zip")
 ASSETS = (
     *ARCHIVES,
     *(f"{name}.sha256" for name in ARCHIVES),
-    "router_link_next.proto",
-    "routerlink-next-reference.md",
-    "MODULE-GUIDE.md",
+    "router_transition.proto",
+    "router-transition-reference.md",
+    "release-bundle-manifest.json",
 )
 
 
@@ -82,6 +82,8 @@ def missing_assets(api, repo, release_id, digests):
 
 
 def publish(api, repository, tag, revision, dist):
+    if tag != "v0.3.0":
+        raise ValueError(f"router-only publication requires tag v0.3.0, got {tag}")
     repo = f"repos/{repository}"
     releases = f"{repo}/releases"
     digests = local_digests(dist)

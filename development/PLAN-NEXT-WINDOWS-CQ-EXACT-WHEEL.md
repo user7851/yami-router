@@ -1,7 +1,0 @@
-# Module: qualify and build the exact Windows CQ diagnostic wheel
-
-Read `RESULT-NEXT-WINDOWS-CQ-ENVIRONMENT.md`, `RESULT-NEXT-WINDOWS-CQ-LAUNCHER.md` and `PLAN-NEXT-WINDOWS-CQ-PROBE.md`. Safe direct child `TEMP` and `TMP` fixed the actual setuptools C/C++ control. Use the exclusive Windows slot and short isolated E: scratch; official packages and candidate source stay untouched.
-
-- [x] Prepare and recheck the corrected launcher environment and inventory the exact inputs after cancellation. The no-trailing-space child `TEMP`/`TMP`, toolchain, Python, patch, and build constraint remain verified; the exact sdist was absent from scratch, so no duplicate patched-grpcio build was started. Prior object-footprint evidence was retained.
-- [x] If credible headroom is available, build with a bounded free-space reserve and preserve the hash of the resulting diagnostic wheel. Blocked safely: 6.43 GiB free is insufficient against the prior ~4.37 GiB low-water observation plus extraction/link reserve, and the exact sdist was not available. The remaining prerequisite is quantified in `RESULT-NEXT-WINDOWS-CQ-EXACT-WHEEL.md`; no unrelated files were deleted.
-- [ ] On success, run the serial-idle CQ control and one worst-cell comparison if the control passes. Write evidence, results, and cleanup to `RESULT-NEXT-WINDOWS-CQ-EXACT-WHEEL.md`; mark progress here. Clean task-owned caches after builds; no push.

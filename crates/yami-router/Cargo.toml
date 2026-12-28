@@ -1,16 +1,23 @@
 [package]
 name = "yami-router"
-version = "0.2.5"
+version = "0.3.0"
 edition = "2024"
+
+[features]
+default = []
+release-transition = []
 
 [dependencies]
 router-protocol = { path = "../router-protocol" }
+router-storage = { path = "../router-storage" }
 prost = "0.14"
 serde = { version = "1", features = ["derive"] }
 serde_json = "1"
-tokio = { version = "1", features = ["macros", "net", "process", "rt-multi-thread", "signal", "sync", "time"] }
+tokio = { version = "1", features = ["fs", "macros", "net", "process", "rt-multi-thread", "signal", "sync", "time"] }
 tokio-stream = { version = "0.1", features = ["net"] }
 tonic = "0.14"
+hyper-util = { version = "0.1", features = ["tokio"] }
+tower = "0.5"
 
 [dev-dependencies]
 serde_json = { version = "1", features = ["arbitrary_precision"] }
@@ -26,4 +33,4 @@ getrandom = "0.4"
 libc = "0.2"
 
 [target.'cfg(windows)'.dependencies]
-windows-sys = { version = "0.61", features = ["Win32_Security", "Win32_System_JobObjects", "Win32_System_Threading"] }
+windows-sys = { version = "0.61", features = ["Win32_Foundation", "Win32_Security", "Win32_Storage_FileSystem", "Win32_System_JobObjects", "Win32_System_Pipes", "Win32_System_Threading"] }

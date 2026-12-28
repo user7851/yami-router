@@ -16,10 +16,18 @@ mod next_connect;
 mod next_routing;
 mod shared_state;
 mod state_codec;
+pub mod transition_bootstrap;
+pub mod transition_service;
+pub mod transition_supervision;
+pub mod transition_transfer;
 mod upload_staging;
 
 pub use next_access::Access as NextAccess;
 pub use next_connect::NextRouter;
+pub use transition_bootstrap::{
+    BootstrapConfig, BootstrapError, ControllerIdentity, ListenerSettings, ModuleConfig,
+    ResourceSettings,
+};
 
 #[derive(Clone)]
 pub struct Journal(Arc<Mutex<dyn Write + Send>>);

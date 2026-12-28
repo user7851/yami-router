@@ -1,35 +1,31 @@
-# Yami Router platform specification (RouterLink Next)
+# Yami Router: контроллер, процессы и файлы
 
-This document describes the standalone Next candidate's process contract. Its production listener registers only `yami.router.v2.RouterLink`; see the [wire reference](protocol/routerlink-next-reference.md) and the [module guide](../MODULE-GUIDE.md). For the released v1 process contract, see the [v0.1.1 platform specification](https://github.com/user7851/yami-router/blob/8704879dee05ae6dc4df9a470da8c3212d228cb2/development/router-platform-specification.md).
+Это контракт Linux и Windows. Формат запуска комплекта описан в [справочнике RouterTransition](protocol/router-transition-reference.md); управляющие сообщения определяет [IDL](protocol/router_transition.proto). [Прежний bootstrap](https://github.com/user7851/yami-router/blob/743e88eed02aab036e6f24cb2a5083f8b99b6505/development/router-platform-specification.md) относится к бинарнику `743e88e`.
 
-## Launcher contract
+## Запуск и управление
 
-Both platforms take one newline-terminated UTF-8 JSON bootstrap line on stdin (at most 256 KiB including the newline). Supply `journal`, `owner`, `token`, and `modules`. Create the journal's parent directory first. Generate a fresh cryptographically random owner token, for example 32 random bytes encoded as hex (accepted length: 32–128 bytes); keep it out of argv, profiles and diagnostics. The owner ID cannot appear in `modules`. Each module uses `command`, optional `restart_limit`, and Next `access` as described in the [module guide](../MODULE-GUIDE.md#install-and-select-a-profile).
+1. Контроллер выбирает каталог и путь `session.db`, создаёт окружение с закрытым доступом к файлам и локальной конечной точке, исключает одновременный старт двух роутеров на одном файле. Передаёт роутеру путь БД, настройки транспорта, идентичность контроллера и выбранные команды модулей и политику повторных попыток. Команды задаются аргументами процесса. Учётные данные передаются отдельно от командной строки и не попадают в диагностику.
+2. Роутер проверяет формат БД, открывает её или создаёт новую, исключает второй экземпляр и поднимает локальный gRPC. Сигнал готовности процесса означает, что БД и точка подключения доступны. Некорректная конфигурация, занятость файла другим экземпляром или ошибка открытия БД завершают запуск без сигнала готовности.
+3. Роутер запускает и контролирует выбранные процессы. Модуль получает адрес и полномочие своей идентичности. В bootstrap v1 при перезапуске используются те же учётные данные, а новое соединение получает своё поколение: старое поколение не может продолжать операции. Ротация полномочий при перезапуске не входит в v1. Контроллер управляет допуском модулей и одобряет обновления через отдельный авторизованный интерфейс. Сигнал готовности процесса, подтверждение подключения и готовность модуля после восстановления — разные состояния.
+4. Для штатного выключения контроллер посылает команду остановки, видит «останавливаю», ждёт «остановлено» по [протоколу паузы](protocol/routerlink-next.md#6-пауза-чекпоинт-и-возобновление) и только после этого закрывает управляющую связь. Затем ждёт выхода процессов. Роутер не инициирует чекпоинты при закрытии связи или завершении процесса. В аварии платформа обеспечивает завершение непосредственных модулей без создания чекпоинтов. Если процессы ещё запущены, контроллер может возобновить остановленную сессию командой `RESUME`; после выключения нужен новый запуск на той же БД. Ни один из этих переходов не требует системной заморозки процессов.
 
-Optional top-level `result_part_bytes` is a server-side result chunk target in bytes. It belongs to bootstrap, not a CLI flag or profile. See the [wire reference](protocol/routerlink-next-reference.md#boundaries-transfers-and-failures) for the accepted range and current default.
+| Платформа | Граница процесса и транспорта |
+| --- | --- |
+| Linux | Локальный Unix-сокет в закрытом каталоге. Контроллер запускает роутер со своим PID. Для выхода после `STOPPED` контроллер закрывает gRPC и посылает роутеру `SIGTERM`; потеря родительского процесса завершает роутер без чекпоинта. |
+| Windows | Локальный IPv4 loopback с выделенным портом и аутентификацией. Держите входной pipe открытым, пока роутер должен работать. После `STOPPED` закройте gRPC и затем pipe: EOF завершает роутер. Для контроля процессов Windows-хост должен допускать назначение Job Object. |
 
-### Linux
+Каждый модуль отвечает за завершение создаваемых им процессов при выходе своего основного процесса, включая аварийный выход; роутер гарантирует остановку непосредственных модулей. Если среда не позволяет обеспечить нужную изоляцию и завершение процессов модулей, это ошибка запуска. Роутер не является сетевым сервисом для удалённых клиентов. Диагностика не содержит токенов, полных JSON-нагрузок и аргументов процессов и не служит источником восстановления.
 
-On Linux, start `yami-router <parent-pid>` from the owning process's main thread. Keep that process alive. Include `socket` in the bootstrap object and close stdin after sending the line:
+## SQLite и прямые чтения
 
-```json
-{"socket":"/path/in/private-directory/router.sock","journal":"/path/to/router.jsonl","owner":"host","token":"REPLACE_WITH_A_FRESH_64_CHARACTER_HEX_TOKEN","modules":{}}
-```
+При каждом запуске контроллер задаёт лимиты в bootstrap, а действующие значения читает из `router.settings`. Настройки применяются на время этого запуска; их не используют для восстановления конфигурации следующего запуска. В v1 `max_active_commands` и `max_active_reads` ограничивают один и тот же пул чтений; отдельного пула записи или публикации нет. `max_active_bytes` ограничивает буферизацию загрузок, а одиночное сообщение ограничено размером кадра. `progress_timeout_ms` ограничивает активную попытку чтения; ожидание слота в это время не входит.
 
-- Create a private writable socket directory first. Use a free socket pathname shorter than 108 bytes and valid from the launcher's working directory. The router binds it and sets mode `0600`.
-- Read `ready\n` from stdout before connecting to `unix:<socket>`. EOF or an unexpected line indicates startup failure. Process readiness means the socket is bound and bootstrap was accepted; it says nothing about module readiness.
-- For normal shutdown, send `SIGTERM` to the router and await process exit before removing its temporary directory. The router signals the process groups of live managed modules, allows 500 ms, then sends `SIGKILL` to those groups. For abnormal shutdown the router and each direct module arm Linux parent-death signals and check the parent PID. This does not guarantee cleanup of grandchildren or processes that left their group.
+Контроллер владеет рабочим файлом и служебными файлами SQLite. Используется обычный журнал отката на диске, без WAL (`journal_mode=DELETE`). Роутер единственный писатель живой БД, контроллер использует общий слой доступа в режиме чтения. Долгие читающие транзакции могут задерживать запись; согласованный снимок не удерживается на время сетевой отправки. Открытие не загружает всё `state` в память.
 
-### Windows
+Приоритет — сохранность подтверждённых записей. Для журнала отката в режиме `DELETE` используется `synchronous=EXTRA`: уровень `FULL` плюс синхронизация каталога после удаления журнала при коммите. Успех отправляется после коммита SQLite. Потерю диска покрывают резервные копии контроллера; архив в той же БД резервной копией не является.
 
-- Start `yami-router.exe` without arguments, piping stdin and stdout. Send the same newline-terminated JSON bootstrap, omitting `socket`. Flush stdin but keep the write end open for the lifetime of the instance. Do not pass or inherit that write handle into another process.
-- Read `ready 127.0.0.1:<port>` from stdout. The router binds only to IPv4 loopback and lets Windows select the port. The owner uses that address; managed modules get it in `YAMI_ADDRESS` along with their usual credentials.
-- Close the stdin pipe and wait for the router to exit. EOF (including when the owner exits or is killed) starts shutdown. The router terminates managed processes; a Windows Job Object kills remaining job members when the router exits, including after a router crash. Startup fails if the router cannot join its own job, which can happen under a host that restricts nested jobs.
+## Копирование `session.db` и восстановление
 
-## Managed processes and transport
+Для побайтовой копии `session.db` роутер прекращает допуск новых пишущих транзакций, ждёт завершения уже начатых и убеждается, что нет незавершённого восстановления журнала отката. Только после этого контроллер копирует основной файл под тем же барьером. Перенос страниц из WAL не нужен. Обычные чтения не требуют барьера копирования, но подчиняются блокировкам SQLite.
 
-Both transports use local gRPC without TLS, with authority `localhost`. Workers inherit the working directory, receive empty stdin, have stdout discarded and stderr inherited. They get `YAMI_PARTICIPANT`, `YAMI_TOKEN`, and `YAMI_SOCKET` (Linux pathname) or `YAMI_ADDRESS` (Windows target). A supervised restart gets a fresh credential; a live worker can reuse its credential for a new Connect after the previous one ends.
-
-`Hello` authenticates a participant; `Ready` acknowledges Connect. Workers install subscriptions and await acknowledgments before activation, then advertise operations with `Activate`. The owner is unrestricted by module access lists. For wire details and limits, use [`router_link_next.proto`](protocol/router_link_next.proto) and the [wire reference](protocol/routerlink-next-reference.md).
-
-The router owns no durable application state. It appends JSONL diagnostics with `time_unix_ms`, `outcome`, `action`, and `details`, without credentials, complete payloads, or command arguments. It cannot start if it cannot open the journal. A later write failure is reported to stderr and does not roll back a message or invocation. The journal is not replayed and is not a receipt of application processing.
+Копия считается готовой после синхронизации файла и проверки, что она открывается как отдельная БД. При ошибке или отмене копирования исходник остаётся на месте, барьер освобождается. Для переноса с удалением исходника сессию останавливают: удалять исходные файлы можно только после проверки архивной копии и подтверждения долговечности записи в её каталоге. На Windows поддерживаемая операция копирования подтверждает синхронизацию файла, но не долговечность новой записи каталога при сбое питания, поэтому перенос с удалением исходника недоступен. Подмена БД выполняется при остановленной сессии; не смешивайте копию со служебными файлами прежней БД.

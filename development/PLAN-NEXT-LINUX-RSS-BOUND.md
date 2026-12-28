@@ -1,5 +1,0 @@
-# Module: test a compatible Linux memory-reduction mechanism
-
-- Use the Linux RSS attribution and corrected 1 MiB baseline reports. Do not repeat the state-sharing A/B. Identify and prototype one source-local change that reduces concurrent live staging/decode/result allocation, preserving one-Connect ordering, snapshot consistency, error/timeout behavior and throughput. Prefer a known overlapping lifetime with existing evidence; do not prescribe production `malloc_trim` solely from the historical post-quiet diagnostic.
-- Work in an isolated branch. Use `vmssh` exclusively for Linux; start with `vmssh status`. Run the smallest functional regression for the changed boundary before any diagnostic workload. If a concrete candidate exists, check it with a bounded diagnostic using exact source/provenance, unchanged gate parameters, and matched state work. If no compatible change is justified, record a concrete measured blocker and next experiment rather than editing code speculatively.
-- Report to candidate `development/RESULT-NEXT-LINUX-RSS-BOUND.md`, preserve raw evidence and remove only task-owned Rust and VM scratch. No push and no direct candidate code edits.

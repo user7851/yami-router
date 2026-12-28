@@ -1,7 +1,0 @@
-# Module: replicate the Linux upload-quantum result against the delivery gate
-
-Use the exclusive Linux slot via `vmssh` and bulk staging on E:. Reuse the exact artifacts and client-only override in `RESULT-NEXT-LINUX-UPLOAD-QUANTUM-EXECUTION.md`. The first pair showed a lower mean at 256 KiB, but state work differed and no p99 was reported. Keep the server's configured result size at 1 MiB and the shared topology unchanged.
-
-- [x] Extract p99 and comparable completed state bytes from the original raw data if present. Predeclare a reverse-order repeat using the same hashed inputs, explicit frame settings and existing stock P0/shared RWP/L scoring windows. Verify the actual upload and result envelopes on both arms. Reuse the hashed ELF from the allocator evidence; a locked clean-base rebuild is authorized only if reuse fails, with the same rebuilt ELF in both arms.
-- [x] Report paired P0 and RWP/L p99, unchanged budgets, errors/losses, router RSS, and validated read/write counts and payload bytes. Keep full scheduled scores distinct from any supplemental matched-work analysis. If the effect repeats but does not approach the gate, record the remaining gap and do not promote the override to a release default.
-- [x] Update these checks and write `RESULT-NEXT-LINUX-UPLOAD-QUANTUM-REPLICATION.md` with commands, hashes and raw evidence. Preserve the candidate and clean task-owned Rust caches immediately after each build. No host changes or pushes.

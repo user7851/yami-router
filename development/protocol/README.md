@@ -1,5 +1,8 @@
-# Yami Router wire protocol
+# Документы протокола Yami Router
 
-The standalone Linux/Windows candidate serves **RouterLink Next (v2)** on its production listener. Start with the [canonical module guide](../../MODULE-GUIDE.md) and [platform specification](../router-platform-specification.md). Generate clients from [`router_link_next.proto`](router_link_next.proto) and use the [wire reference](routerlink-next-reference.md) for framing, state, lifecycle and calls. Update the [generated Python messages](../../python/README.md#regenerate-bindings) when changing the IDL.
+- [Контракт сессии и модулей](routerlink-next.md) — состояние, владение, декларация, подключение, архив и обновление.
+- [Семантика RouterTransition по gRPC](routerlink-next-reference.md) — команды роутера, JSON-пути, выдача частями, отмена и публикации по подпискам.
+- [Контракт платформы](../router-platform-specification.md) — процессы Linux/Windows, SQLite и копирование.
+- [IDL RouterTransition](router_transition.proto) — точные сообщения `yami.router.transition.RouterTransition/Connect`. [Справочник комплекта](router-transition-reference.md) описывает запуск и проверку установленного SDK.
 
-[`routerlink-next.md`](routerlink-next.md) records the original design; the [cutover plan](../IMPLEMENTATION-NEXT-CUTOVER.md) tracks integration and verification. For released v1 clients, see the [v0.1.1 release](https://github.com/user7851/yami-router/releases/tag/v0.1.1).
+`router_link_next.proto` и `router_link_next_golden.txt` остаются входами и проверочными данными реализации **v2**. Для изучения и сборки v2 используйте [данные одного коммита `743e88e`](https://github.com/user7851/yami-router/tree/743e88eed02aab036e6f24cb2a5083f8b99b6505/development/protocol). Готовность нового комплекта проверяется на одной ревизии IDL, bindings, сервера и SDK.

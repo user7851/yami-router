@@ -1,3 +1,3 @@
 [workspace]
 resolver = "2"
-members = ["crates/router-protocol", "crates/yami-router"]
+members = ["crates/router-protocol", "crates/yami-router", "crates/router-storage"]

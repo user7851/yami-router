@@ -1,57 +1,61 @@
-# Next RouterLink contract
+# Yami Router: контракт сессии и модулей
 
-This document records the original RouterLink Next design. For the candidate's implemented wire contract and limits, use the [wire reference](routerlink-next-reference.md) and [IDL](router_link_next.proto); for integration examples, use the [canonical module guide](../../MODULE-GUIDE.md). The [v0.1.1 module guide](https://github.com/user7851/yami-router/blob/8704879dee05ae6dc4df9a470da8c3212d228cb2/MODULE-GUIDE.md) remains the reference for released v1 clients.
+Нормативный контракт RouterTransition. [Семантика обмена по gRPC](routerlink-next-reference.md) задаёт поведение клиента, а [контракт платформы](../router-platform-specification.md) — обязанности контроллера и процессы Linux/Windows. Точная wire-схема находится в [IDL](router_transition.proto).
 
-## Shared state
+## 1. Сессия и данные
 
-- State is one in-memory JSON tree per router instance. It survives module disconnects and is lost on router restart. The router uses no database or state file and does not impose a separate state memory quota. Modules own persistence and restoration.
-- All connected modules can read and change application state. `router.subscriptions` is a read-only mirror maintained by the router. Client edits cannot alter it directly, through an ancestor, or through a wildcard.
-- Reads are explicit and may select the root, an individual value, or multiple branches. Connecting does not transfer the tree. There are no state subscriptions, named outputs, or state change events.
-- The router understands JSON keys, arrays, addresses, modules, and operations. Application IDs are ordinary JSON data or keys. The router does not index them as IDs or infer application ordering.
+- Контроллер выбирает файл БД, состав модулей и их команды запуска. На работающую сессию приходится один роутер. Несколько сессий могут работать одновременно с разными файлами. Роутер управляет текущим выполнением и процессами модулей; остановка сессии завершает процессы.
+- Контроллер владеет файлами, копиями и восстановлением. Он читает SQLite напрямую через общий с роутером слой доступа к данным. В работающей сессии только роутер меняет `state` и его метаданные. Нет экспорта дерева при остановке, полной загрузки дерева при запуске или особой загрузки `context.full`.
+- Одна SQLite БД на сессию, без WAL: обычный журнал отката SQLite и приоритет сохранности подтверждённых записей. Для клиента `state` — единое JSON-дерево, для хранилища — индексируемые пути с JSON-значениями. Чтение и запись ветки не требуют загрузки дерева целиком. Индексация учитывает постоянные сегменты после `*`: для `context.*.tool.call.browser` нет необходимости читать `CLI` или прочие значения соседних веток.
+- Роутер не толкует содержимое дерева, не определяет совместимость прикладных потребителей и не ведёт их ревизии. В путях контекста не нужен `active`: сессию уже определяет экземпляр БД. `context.full` и `context.compact` могут принадлежать разным модулям.
 
-## Nested JSON addresses
+## 2. Владение и видимость
 
-Addresses are written as nested JSON. In the examples, `true` marks the end of an address for illustration; the precise command encoding is still open.
+Первичная декларация содержит точные корни владения, пути чтения, подписки, правила и, при необходимости, начальные значения. Один путь имеет одного владельца; декларации разных модулей не могут пересекаться по владению. Если модули владеют `context.full` и `context.compact`, ни один не может заменить или удалить `context`. Проверяются как адрес операции, так и потомки, которые она затронет. Модулю нужно объявить и те собственные ветки, которые он собирается читать.
 
-```json
-{"tool":{"*":{"OS":true}}}
-```
+Для чтения нужны оба условия: путь объявлен читателем и действующее правило ветки разрешает доступ. Точное чтение существующей закрытой ветки возвращает отказ с путём и причиной: путь не объявлен, правило не разрешает чтение либо оба условия не выполнены. Отсутствие ветки — отдельный исход. Для родителя и `*` разрешённые значения возвращаются как проекция, а исключённые совпадения указываются отдельно с путями и причинами, без значений. Если все совпадения исключены, это отказ в доступе, а не «нет совпадений». `router.*` пишет только роутер; общедоступность служебных статусов не даёт права читать содержимое чужих архивов и чекпоинтов. Право читать публикацию по подписке не является правом чтения `state`.
 
-`*` matches every key at **one level**. Given the state below, a read returns both `tool.call.OS` and `tool.result.OS` with their original nesting. It does not include `tool.call.details.OS`, which is one level deeper, or unrelated siblings. A delete using the same address removes both matched `OS` branches and leaves their siblings intact.
+Роутер задаёт набор правил и базовые значения; модуль задаёт значения по умолчанию и исключения конкретной ветки. Для каждого свойства приоритет: исключение ветки → значение модуля → базовое значение роутера. Например, можно хранить данные до конца жизни сессии, архивировать с автовозвратом или удалять при отключении. Правила доступа не передают право записи. Точный формат выражения правил в IDL фиксируется при реализации.
 
-```json
-{"tool":{"call":{"OS":{"status":"ready"},"details":{"OS":{}}},"result":{"OS":{"status":"done"}}}}
-```
+## 3. Регистрация, соединение и готовность
 
-```json
-{"tool":{"call":{"OS":{"status":"ready"}},"result":{"OS":{"status":"done"}}}}
-```
+1. После открытия БД роутер принимает подключения, не ожидая запуска всех модулей. Сохранённый каталог можно читать сразу с учётом прав. Прошлые соединения при старте недействительны.
+2. Роутер удостоверяет личность независимо от содержимого JSON и присваивает соединению поколение. Первый вход модуля требует новой декларации. Версия, декларация и начальные данные создаются одним коммитом; при конфликте не создаётся ни одна часть регистрации.
+3. При новом соединении уже известного модуля роутер проверяет объявленную совместимость с набором версий, записанных для текущих данных. При совпадении хотя бы одной использует сохранённую декларацию. Начальные значения повторно не применяются; после допуска возвращаются полагающиеся архивные ветки. Для несовместимых версий действует порядок обновления ниже.
+4. Подключение и готовность — разные состояния. Модуль явно подтверждает готовность после восстановления. Сохранённая декларация сама по себе не означает готовность.
 
-Wildcards are allowed for reads, deletes, and publication subscriptions. Write addresses must be exact. Arrays may be read by index; edits to arrays operate on the whole array.
+В `router.*` видны регистрации, декларации и подписки, набор версий данных, соединения, метаданные путей и действующие настройки запуска. `Ready` и `PeerChanged` отражают то же состояние подключений на момент формирования. Сохранённая подписка без подключения не образует получателя; пропущенные публикации не воспроизводятся.
 
-## Writes and consistency
+## 4. Потеря связи, снятие модуля и архив
 
-- A write adds missing branches. When an incoming object meets an existing object, merge their keys recursively. Otherwise replace the value at that address, including when either side is an array, a scalar, or `null`. Unrelated branches are preserved.
-- A batch may contain several edits of the same kind. Evaluate edits in request order and report each result. Failed edits do not undo valid ones; successful edits become visible together.
-- All parts of one read reflect one consistent version. A concurrent write does not switch an in-flight read to new data midway through the response.
-- A value uploaded in multiple parts becomes visible only after all parts arrive and the JSON is validated. State edits do not generate publications.
+| Событие | Рабочее состояние |
+| --- | --- |
+| Оборвалось соединение | Соединение перестаёт быть получателем публикаций; во время нескольких попыток восстановить связь рабочие ветки остаются на месте. |
+| Попытки исчерпаны | Применить правила веток: по умолчанию архивировать с автовозвратом; оставить в сессии или удалить, если того требует правило. |
+| Контроллер снял модуль | Прекратить допуск и применить те же правила сразу, без ожидания попыток. |
+| Остановилась сессия | Сохранить рабочие данные. Завершение процессов при остановке или сбое роутера не равнозначно отдельному снятию каждого модуля. |
+| Модуль вернулся | После проверки версии восстановить ветки с автовозвратом по исходным адресам, до готовности модуля. Удалённые ветки не появляются повторно. |
 
-## Publications and subscriptions
+Архив находится в БД сессии, логически в `router.modules.<id>.archive` рядом со статусом и чекпоинтом. Он исключён из рабочих выборок и не чистится автоматически; содержимое доступно роутеру, контроллеру и допущенному модулю или кандидату этого модуля. При архивации роутер сначала копирует нужные данные в архив, затем удаляет рабочие ветки в той же транзакции. Если коммит не состоялся, исходные ветки остаются. Сохранённая регистрация резервирует пути. Возврат или удаление и соответствующие метаданные тоже меняются атомарно. Запоздалый переход от старого соединения проверяется по поколению: он не может затронуть новый допуск или вернуть модуль, уже снятый контроллером.
 
-- Publications carry nested JSON. Modules subscribe by branch address and may use `*`. There is no separate application event type, trigger list, or selection rule.
-- A module can add, remove, and replace its own subscriptions while connected. The explicit JSON value identifies the subscription; there is no subscription ID. Replacement names the old and new values. The router updates `router.subscriptions` to reflect active subscriptions.
-- The delivery payload remains open. Delivering the original publication in full is a proposal, not an agreed requirement.
+## 5. Обновление модуля
 
-## Transport
+У модуля есть стабильное имя, версия запущенного кода и набор версий, зафиксированных для текущих данных в `router.modules.<id>.data_versions`. Первая регистрация записывает первую версию. При подключении модуль сообщает, с какими версиями может возобновиться без преобразования и с каких умеет мигрировать. Точное совпадение версии кода с одной из сохранённых версий также допускает возврат.
 
-- Use one RouterLink protocol for publications and state operations. The frame ceiling is **8 MiB**, including protocol fields. Frames are variable-length. The limit does not cap the size of the tree or an individual state value.
-- A large result can span multiple frames for one request. Frames are correlated with that request and the last part is marked; clients do not issue a new request for each part. A single oversized JSON value supports multipart reads and writes.
-- Large state transfers must not hold up small publications for the entire operation. Measure publication latency under load before selecting a default part size. `alarm` priority is deferred.
-- The replacement does not support RouterLink v1 clients.
+- **Совместима хотя бы по одной версии:** модуль подключается с сохранённой декларацией и данными, а роутер добавляет версию кода в набор без удаления предыдущих версий и без дубликатов. Добавление относится к допуску работы с данными, а не просто к получению `Hello`; оно фиксируется до разрешения модулю менять рабочие ветки. Разового допуска от контроллера нет.
+- **Несовместима, но миграция поддерживается:** роутер сообщает контроллеру, который выбирает обновить или отключить модуль. До решения модуль не обслуживает прикладную работу.
+- **Несовместима и миграция не поддерживается ни с одной сохранённой версии:** роутер отключает модуль, сообщает контроллеру ошибку с набором исходных версий и продолжает работу остальной сессии. Пауза для обновления не запускается.
 
-## Open wire details
+Пример: в данных уже записаны `0.0.1` и `0.0.2`. Модуль `0.0.3` объявляет совместимость только с `0.0.2`. Роутер допускает его и сохраняет `0.0.1`, `0.0.2`, `0.0.3`. Так модулю не нужно перечислять всю цепочку прежних совместимых версий.
 
-- Root and leaf address encoding, literal `*` keys, array index syntax, whether `*` walks array elements, and how partial array reads retain indices.
-- Missing paths, zero matches, overlapping edits, and the result of a wildcard delete that matches both application state and protected data.
-- JSON equality for subscription operations, duplicate adds, missing subscriptions, queued deliveries during replacement, disconnect behavior, mirror shape, and delivered publication content.
-- Frame and part envelopes, unfinished or cancelled reads and writes, and transport implementation details. Define launcher changes separately from the new protocol.
+Старые метки продолжают давать право на возобновление с текущими данными. Если новая версия меняет формат так, что старые метки перестают быть верны, это миграция с заменой набора, а не совместимое добавление версии.
+
+Если контроллер выбрал обновление, сначала ставится на паузу вся сессия. После подтверждения остановки роутер через управляющий обмен выдаёт кандидату принадлежащие его модулю ветки из `state`, включая архивные данные и набор исходных версий, и ждёт обновлённые ветки и декларацию. Кандидат выбирает поддерживаемое преобразование; роутер не выводит его из номеров версий. Если для возврата нужен прежний чекпоинт, кандидат должен уметь его прочитать или предложить преобразованный. Контроллер сравнивает исходное состояние с предложением; без его подтверждения роутер не применяет обновление. После подтверждения одна транзакция фиксирует данные, декларацию, набор версий и преобразованный чекпоинт, если он предложен. Для данных после преобразования начинается новый набор с версии, подготовившей новое состояние: старые метки не дают допуска к изменённой схеме. При отказе или сбое до коммита остаётся прежнее состояние. Обычные записи и фоновые изменения исходных веток во время паузы не выполняются.
+
+## 6. Пауза, чекпоинт и возобновление
+
+Пауза — состояние RouterLink, а не системная заморозка процесса. По явной команде контроллера роутер переходит в **«останавливаю»**, сообщает модулям о паузе и ждёт данные для сохранения или явный ответ, что сохранять нечего. С начала перехода роутер не начинает новые обычные операции `state` и не обслуживает `Publish`. Все транзакции SQLite, уже начатые роутером к этому моменту, завершаются обычным образом: успешная запись сохраняется целиком, а при ошибке транзакция откатывается. Команда остановки сама по себе транзакции не отменяет. Модуль останавливает работу на своей безопасной границе и передаёт необходимое состояние через управляющий обмен, не через обычную запись. Если модуль не подтвердил паузу или сохранение не удалось, роутер сообщает о проблеме контроллеру и не выдаёт состояние **«остановлено»**.
+
+Роутер записывает чекпоинты в `router.modules.<id>.checkpoint` и сообщает владельцу **«остановлено»** только после завершения начатых транзакций, ответов всех останавливаемых модулей и успешной фиксации чекпоинтов. Пока переход идёт, владелец видит **«останавливаю»**. У чекпоинта есть ID и определяемая модулем версия формата. При возобновлении роутер передаёт сохранённый чекпоинт по управляющему обмену. После подтверждения восстановления от текущего поколения он удаляет именно подтверждённый чекпоинт. Если подтверждение потеряно, чекпоинт остаётся и может быть выдан снова. После восстановления модуль явно объявляет готовность.
+
+Перед штатным выключением **контроллер** обязан запросить остановку, дождаться **«остановлено»** и только затем закрыть управляющую связь. Закрытие связи само по себе не вызывает запрос чекпоинтов; при сбое чекпоинт не создаётся. Уже сохранённый при явной паузе чекпоинт остаётся доступен, пока не подтверждено его восстановление. Чекпоинт не является снимком всего `state` или памяти процесса.
