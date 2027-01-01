@@ -7,6 +7,7 @@ Yami Router — локальный standalone gRPC-транспорт между
 Текущая версия — **v0.3.0**. В [GitHub Releases](https://github.com/user7851/yami-router/releases) публикуются архивы для Linux x86_64 и Windows x64, контрольные суммы, IDL `router_transition.proto` и справочник комплекта. Python SDK ведётся отдельно. Старый v0.2.5 использует несовместимый RouterLink v2.
 
 Роутер принимает только локальные подключения: Unix-сокет в Linux и аутентифицированный IPv4 loopback в Windows. Это не сетевой сервис для удалённых клиентов. Поддерживаются Linux и Windows; на других платформах бинарник завершается с ошибкой.
+- [Current RouterTransition manual](docs/yami-router/README.md)
 
 ## Документы
 
