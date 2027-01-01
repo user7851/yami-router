@@ -82,8 +82,8 @@ def missing_assets(api, repo, release_id, digests):
 
 
 def publish(api, repository, tag, revision, dist):
-    if tag != "v0.3.0":
-        raise ValueError(f"router-only publication requires tag v0.3.0, got {tag}")
+    if tag != "v0.3.1":
+        raise ValueError(f"router-only publication requires tag v0.3.1, got {tag}")
     repo = f"repos/{repository}"
     releases = f"{repo}/releases"
     digests = local_digests(dist)

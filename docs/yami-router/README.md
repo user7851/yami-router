@@ -1,4 +1,4 @@
-# Внешний контракт Yami Router v0.3.0
+# Внешний контракт Yami Router v0.3.1
 
 Контракт описывает RouterTransition текущих исходников в конфигурации
 `release-transition`. Архивы v0.3.0 в [GitHub Releases](https://github.com/user7851/yami-router/releases/tag/v0.3.0) — исходная поставка; они

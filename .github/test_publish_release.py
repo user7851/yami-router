@@ -10,7 +10,7 @@ from publish_release import ASSETS, publish
 
 
 REPOSITORY = "example/router"
-TAG = "v0.3.0"
+TAG = "v0.3.1"
 SHA = "a" * 40
 RELEASE = {"id": 17, "tag_name": TAG, "draft": True}
 LINUX = "yami-router-linux-x86_64.tar.gz"

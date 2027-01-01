@@ -91,7 +91,7 @@ jobs:
           if ((Get-FileHash (Join-Path $extractDir 'THIRD-PARTY-NOTICES.txt')).Hash -ne (Get-FileHash 'THIRD-PARTY-NOTICES.txt').Hash) { throw 'extracted notices differ from source' }
       - name: Write release manifest
         shell: bash
-        run: echo '{"version":"0.3.0","idl":"router_transition.proto","service":"RouterTransition.Connect"}' > dist/release-bundle-manifest.json
+        run: printf '{"version":"0.3.1","revision":"%s","idl":"router_transition.proto","service":"RouterTransition.Connect"}\n' "$GITHUB_SHA" > dist/release-bundle-manifest.json
       - uses: actions/upload-artifact@ea165f8d65b6e75b540449e92b4886f43607fa02
         with:
           name: ${{ matrix.platform }}-release
@@ -115,7 +115,7 @@ jobs:
             dist/release-bundle-manifest.json
           if-no-files-found: error
   publish:
-    if: github.event_name == 'push' && github.ref_name == 'v0.3.0'
+    if: github.event_name == 'push' && github.ref_name == 'v0.3.1'
     needs: build
     runs-on: ubuntu-24.04
     permissions: {contents: write}
@@ -125,7 +125,7 @@ jobs:
         with: {pattern: '*-release', path: dist, merge-multiple: true}
       - name: Verify router-only assets
         run: |
-          test "$GITHUB_REF_NAME" = v0.3.0
+          test "$GITHUB_REF_NAME" = v0.3.1
           test -f dist/release-bundle-manifest.json
           find dist -maxdepth 1 -type f -printf '%f\n' | sort
       - name: Publish release assets
