@@ -18,8 +18,8 @@ the stream defined by `router_transition.proto`.
 
 | Platform | Process arguments | Local endpoint |
 | --- | --- | --- |
-| Linux | `./yami-router --transition-dev <controller-pid>` | Unix socket in a private directory chosen by the controller. |
-| Windows | `.\yami-router.exe --transition-dev` | IPv4 loopback address and port emitted by the router. |
+| Linux | `./yami-router <controller-pid>` | Unix socket in a private directory chosen by the controller. |
+| Windows | `.\yami-router.exe` | IPv4 loopback address and port emitted by the router. |
 
 These are arguments for the controller to use when spawning the executable
 with a stdin pipe. On Linux, supply the PID of the actual parent process; the

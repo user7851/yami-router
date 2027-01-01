@@ -1039,6 +1039,23 @@ mod tests {
             ReadResult::Value(serde_json::json!(1))
         );
     }
+
+    #[test]
+    fn absent_concrete_root_with_descendant_write_reads_as_empty_projection() {
+        let d = tempdir().unwrap();
+        let mut s = Storage::create(d.path().join("s.db")).unwrap();
+        s.apply(&[WriteOp::Replace {
+            path: vec![k("module"), k("child")],
+            value: serde_json::json!(1),
+        }])
+        .unwrap();
+
+        assert_eq!(s.read(&[k("module")]).unwrap(), ReadResult::Projection(vec![]));
+        assert_eq!(
+            s.read(&[k("module"), k("child")]).unwrap(),
+            ReadResult::Value(serde_json::json!(1))
+        );
+    }
     struct DenySecret;
     impl Access for DenySecret {
         fn allow_read(&self, p: &[Segment]) -> Result<(), String> {

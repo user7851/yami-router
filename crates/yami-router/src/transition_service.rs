@@ -373,11 +373,20 @@ impl TransitionRouter {
     /// before the archive catalog marker is written; existing targets and the
     /// source are preserved by `Storage::copy_verified`.
     pub fn archive_verified(&self, destination: impl AsRef<Path>) -> Result<(), String> {
-        let generation = self
-            .inner
-            .lock()
-            .map_err(|_| "router lock poisoned")?
-            .generation;
+        let generation = {
+            let inner = self
+                .inner
+                .lock()
+                .map_err(|_| "router lock poisoned")?;
+            // Keep the direct API usable for embedded callers that have not
+            // opened a controller stream, while preferring the participant
+            // generation once a live controller exists.
+            inner
+                .peers
+                .get(&inner.controller_id)
+                .map(|peer| peer.generation)
+                .unwrap_or(inner.generation)
+        };
         self.archive_verified_for(destination, generation, "1")
     }
 
@@ -395,7 +404,14 @@ impl TransitionRouter {
         if inner.controller_state != wire::ControllerState::ControllerStopped {
             return Err("archive requires a stopped session".into());
         }
-        if connection_generation == 0 || connection_generation != inner.generation {
+        let current_controller_generation = inner
+            .peers
+            .get(&inner.controller_id)
+            .map(|peer| peer.generation)
+            // Direct callers have no authenticated stream.  Retain the
+            // existing direct-API generation contract for that case.
+            .unwrap_or(inner.generation);
+        if connection_generation == 0 || connection_generation != current_controller_generation {
             return Err("archive rejected: stale controller generation".into());
         }
         if expected_format_version != "1" {
@@ -897,6 +913,14 @@ fn router_input_locked(
             })
         })
         .collect()
+}
+
+fn candidate_snapshot_status(error: &Status) -> wire::StatusCode {
+    if error.code() == tonic::Code::FailedPrecondition {
+        wire::StatusCode::NotReady
+    } else {
+        wire::StatusCode::StorageError
+    }
 }
 
 fn under(path: &[String], roots: &[Vec<String>]) -> bool {
@@ -2071,61 +2095,68 @@ async fn run_connection(
                                         .pending_migrations
                                         .contains_key(&command.proposal_id) =>
                                 {
-                                    let input = router_input_locked(&inner, &registration)?;
-                                    let checkpoint = inner
-                                        .checkpoints
-                                        .get(&command.module_id)
-                                        .cloned()
-                                        .map(|(json, format_version)| wire::CheckpointData {
-                                            value: json
-                                                .map(wire::checkpoint_data::Value::CheckpointJson)
-                                                .or(Some(
-                                                    wire::checkpoint_data::Value::NoCheckpoint(
-                                                        true,
-                                                    ),
-                                                )),
-                                        format_version,
-                                    });
-                                    let candidate = wire::MigrationCandidate {
-                                        proposal_id: command.proposal_id.clone(),
-                                        module_id: command.module_id.clone(),
-                                        state: wire::CandidateState::WaitingApproval as i32,
-                                        source_versions: registration.versions.clone(),
-                                        router_input: input.clone(),
-                                        router_checkpoint: checkpoint
-                                            .as_ref()
-                                            .map(Message::encode_to_vec)
-                                            .unwrap_or_default(),
-                                        checkpoint,
-                                    };
-                                    inner.pending_migrations.insert(
-                                        command.proposal_id.clone(),
-                                        PendingMigration {
-                                        module_id: command.module_id.clone(),
-                                        module_generation: module.generation,
-                                        controller_issued: true,
-                                        proposal: wire::MigrationProposal {
-                                            proposal_id: command.proposal_id.clone(),
-                                            module_id: command.module_id.clone(),
-                                            current_values: input,
-                                            proposed_values: Vec::new(),
-                                            proposed_versions: None,
-                                            proposed_checkpoint: Vec::new(),
-                                            checkpoint: None,
-                                            proposed_ownership: None,
-                                            module_generation: module.generation,
-                                            controller_generation: peer.generation,
-                                        },
-                                        },
-                                    );
-                                    let _ = module.tx.try_send(Ok(wire::ServerFrame {
-                                        request_id: 0,
-                                        body: Some(Out::Migration(candidate)),
-                                    }));
-                                    (
-                                        wire::StatusCode::Ok,
-                                        "candidate requested from module".into(),
-                                    )
+                                    match router_input_locked(&inner, &registration) {
+                                        Ok(input) => {
+                                            let checkpoint = inner
+                                                .checkpoints
+                                                .get(&command.module_id)
+                                                .cloned()
+                                                .map(|(json, format_version)| wire::CheckpointData {
+                                                    value: json
+                                                        .map(wire::checkpoint_data::Value::CheckpointJson)
+                                                        .or(Some(
+                                                            wire::checkpoint_data::Value::NoCheckpoint(
+                                                                true,
+                                                            ),
+                                                        )),
+                                                    format_version,
+                                                });
+                                            let candidate = wire::MigrationCandidate {
+                                                proposal_id: command.proposal_id.clone(),
+                                                module_id: command.module_id.clone(),
+                                                state: wire::CandidateState::WaitingApproval as i32,
+                                                source_versions: registration.versions.clone(),
+                                                router_input: input.clone(),
+                                                router_checkpoint: checkpoint
+                                                    .as_ref()
+                                                    .map(Message::encode_to_vec)
+                                                    .unwrap_or_default(),
+                                                checkpoint,
+                                            };
+                                            inner.pending_migrations.insert(
+                                                command.proposal_id.clone(),
+                                                PendingMigration {
+                                                    module_id: command.module_id.clone(),
+                                                    module_generation: module.generation,
+                                                    controller_issued: true,
+                                                    proposal: wire::MigrationProposal {
+                                                        proposal_id: command.proposal_id.clone(),
+                                                        module_id: command.module_id.clone(),
+                                                        current_values: input,
+                                                        proposed_values: Vec::new(),
+                                                        proposed_versions: None,
+                                                        proposed_checkpoint: Vec::new(),
+                                                        checkpoint: None,
+                                                        proposed_ownership: None,
+                                                        module_generation: module.generation,
+                                                        controller_generation: peer.generation,
+                                                    },
+                                                },
+                                            );
+                                            let _ = module.tx.try_send(Ok(wire::ServerFrame {
+                                                request_id: 0,
+                                                body: Some(Out::Migration(candidate)),
+                                            }));
+                                            (
+                                                wire::StatusCode::Ok,
+                                                "candidate requested from module".into(),
+                                            )
+                                        }
+                                        Err(error) => {
+                                            let status = candidate_snapshot_status(&error);
+                                            (status, format!("candidate snapshot failed: {error}"))
+                                        }
+                                    }
                                 }
                                 _ => (
                                     wire::StatusCode::Conflict,
@@ -2866,6 +2897,20 @@ mod transfer_regression_tests {
     use tonic::transport::{Endpoint, Server};
     use wire::{client_frame::Body as In, router_transition_client::RouterTransitionClient};
 
+    #[test]
+    fn candidate_snapshot_maps_precondition_to_not_ready() {
+        let error = Status::failed_precondition("ownership root is not a concrete value");
+        assert_eq!(
+            candidate_snapshot_status(&error),
+            wire::StatusCode::NotReady
+        );
+        let error = Status::internal("sqlite: disk I/O error");
+        assert_eq!(
+            candidate_snapshot_status(&error),
+            wire::StatusCode::StorageError
+        );
+    }
+
     fn test_path() -> wire::Path {
         wire::Path {
             steps: vec![wire::PathStep {
@@ -3416,6 +3461,321 @@ mod transfer_regression_tests {
         assert!(
             matches!(replay.body, Some(wire::server_frame::Body::Controller(event)) if event.status == wire::StatusCode::Conflict as i32)
         );
+        let _ = std::fs::remove_dir_all(directory);
+    }
+
+    #[tokio::test]
+    async fn real_tonic_stop_copy_reopens_checkpointed_data() {
+        let directory =
+            std::env::temp_dir().join(format!("yami-copy-generation-wire-{}", std::process::id()));
+        let _ = std::fs::create_dir_all(&directory);
+        let source = directory.join("session.db");
+        let archive_after_module_reconnect = directory.join("archive-module-reconnect.db");
+        let archive_after_controller_reconnect = directory.join("archive-controller-reconnect.db");
+        let router = TransitionRouter::development_at_with_modules(
+            &source,
+            b"controller-token",
+            [("worker".into(), b"worker-token".to_vec())],
+        );
+        let listener = TcpListener::bind("127.0.0.1:0").await.unwrap();
+        let address = listener.local_addr().unwrap();
+        let server_router = router.clone();
+        tokio::spawn(async move {
+            Server::builder()
+                .add_service(server_router.service())
+                .serve_with_incoming(TcpListenerStream::new(listener))
+                .await
+                .unwrap();
+        });
+
+        async fn connect(
+            address: std::net::SocketAddr,
+            id: &str,
+            credential: &[u8],
+            role: i32,
+        ) -> (
+            mpsc::Sender<wire::ClientFrame>,
+            mpsc::Receiver<wire::ServerFrame>,
+        ) {
+            let channel = Endpoint::from_shared(format!("http://{address}"))
+                .unwrap()
+                .connect()
+                .await
+                .unwrap();
+            let (tx, input) = mpsc::channel(32);
+            let mut client = RouterTransitionClient::new(channel);
+            let mut stream = client
+                .connect(ReceiverStream::new(input))
+                .await
+                .unwrap()
+                .into_inner();
+            let (frames, rx) = mpsc::channel(64);
+            tokio::spawn(async move {
+                while let Ok(Some(value)) = stream.message().await {
+                    if frames.send(value).await.is_err() {
+                        break;
+                    }
+                }
+            });
+            tx.send(wire::ClientFrame {
+                request_id: 1,
+                body: Some(In::Handshake(wire::Handshake {
+                    participant_id: id.into(),
+                    credential: credential.to_vec(),
+                    role,
+                })),
+            })
+            .await
+            .unwrap();
+            (tx, rx)
+        }
+
+        let (controller_tx, mut controller_rx) = connect(
+            address,
+            "controller",
+            b"controller-token",
+            wire::ParticipantRole::Controller as i32,
+        )
+        .await;
+        let (module_tx, mut module_rx) = connect(
+            address,
+            "worker",
+            b"worker-token",
+            wire::ParticipantRole::Module as i32,
+        )
+        .await;
+        assert!(matches!(
+            frame(&mut controller_rx, 1).await.body,
+            Some(wire::server_frame::Body::Handshake(_))
+        ));
+        assert!(matches!(
+            frame(&mut module_rx, 1).await.body,
+            Some(wire::server_frame::Body::Handshake(_))
+        ));
+
+        module_tx
+            .send(wire::ClientFrame {
+                request_id: 2,
+                body: Some(In::Register(wire::Register {
+                    module_id: "worker".into(),
+                    ownership: Some(wire::Ownership {
+                        roots: vec![wire::Path {
+                            steps: vec![wire::PathStep {
+                                kind: wire::PathKind::Key as i32,
+                                key: "worker".into(),
+                                index: 0,
+                            }],
+                        }],
+                        ..Default::default()
+                    }),
+                    initial_values: vec![wire::InitialValue {
+                        path: Some(wire::Path {
+                            steps: vec![wire::PathStep {
+                                kind: wire::PathKind::Key as i32,
+                                key: "worker".into(),
+                                index: 0,
+                            }],
+                        }),
+                        json: br#"{"value":42}"#.to_vec(),
+                    }],
+                    ..Default::default()
+                })),
+            })
+            .await
+            .unwrap();
+        assert!(matches!(
+            frame(&mut module_rx, 2).await.body,
+            Some(wire::server_frame::Body::Registration(result))
+                if result.status == wire::StatusCode::Ok as i32
+        ));
+        module_tx
+            .send(wire::ClientFrame {
+                request_id: 3,
+                body: Some(In::ModuleReady(wire::ModuleReady {})),
+            })
+            .await
+            .unwrap();
+        assert!(matches!(
+            frame(&mut module_rx, 3).await.body,
+            Some(wire::server_frame::Body::ModuleReady(_))
+        ));
+
+        controller_tx
+            .send(wire::ClientFrame {
+                request_id: 2,
+                body: Some(In::Controller(wire::ControllerCommand {
+                    kind: wire::ControllerCommandKind::Stop as i32,
+                    ..Default::default()
+                })),
+            })
+            .await
+            .unwrap();
+        let _ = frame(&mut controller_rx, 2).await;
+        let checkpoint = frame(&mut module_rx, 0).await;
+        let checkpoint_id = match checkpoint.body.unwrap() {
+            wire::server_frame::Body::Checkpoint(request) => request.checkpoint_id,
+            other => panic!("expected checkpoint request, got {other:?}"),
+        };
+        module_tx
+            .send(wire::ClientFrame {
+                request_id: 0,
+                body: Some(In::CheckpointResponse(wire::CheckpointResponse {
+                    checkpoint_id,
+                    response: Some(wire::checkpoint_response::Response::CheckpointJson(
+                        br#"{"checkpoint":7}"#.to_vec(),
+                    )),
+                    format_version: "cp-v1".into(),
+                })),
+            })
+            .await
+            .unwrap();
+        let stopped = frame(&mut controller_rx, 2).await;
+        assert!(matches!(
+            stopped.body,
+            Some(wire::server_frame::Body::Controller(event))
+                if event.status == wire::StatusCode::Ok as i32
+                    && event.controller_state == wire::ControllerState::ControllerStopped as i32
+        ));
+
+        // A module reconnect changes only that participant's generation.  The
+        // original controller stream remains current and may still COPY.
+        let (module_reconnect_tx, mut module_reconnect_rx) = connect(
+            address,
+            "worker",
+            b"worker-token",
+            wire::ParticipantRole::Module as i32,
+        )
+        .await;
+        assert!(matches!(
+            frame(&mut module_reconnect_rx, 1).await.body,
+            Some(wire::server_frame::Body::Handshake(_))
+        ));
+        module_reconnect_tx
+            .send(wire::ClientFrame {
+                request_id: 2,
+                body: Some(In::Register(wire::Register {
+                    module_id: "worker".into(),
+                    ownership: Some(wire::Ownership {
+                        roots: vec![wire::Path {
+                            steps: vec![wire::PathStep {
+                                kind: wire::PathKind::Key as i32,
+                                key: "worker".into(),
+                                index: 0,
+                            }],
+                        }],
+                        ..Default::default()
+                    }),
+                    ..Default::default()
+                })),
+            })
+            .await
+            .unwrap();
+        assert!(matches!(
+            frame(&mut module_reconnect_rx, 2).await.body,
+            Some(wire::server_frame::Body::Registration(result))
+                if result.status == wire::StatusCode::Ok as i32
+        ));
+        module_reconnect_tx
+            .send(wire::ClientFrame {
+                request_id: 3,
+                body: Some(In::ModuleReady(wire::ModuleReady {})),
+            })
+            .await
+            .unwrap();
+        assert!(matches!(
+            frame(&mut module_reconnect_rx, 3).await.body,
+            Some(wire::server_frame::Body::ModuleReady(ack))
+                if ack.status == wire::StatusCode::Ok as i32
+        ));
+
+        controller_tx
+            .send(wire::ClientFrame {
+                request_id: 3,
+                body: Some(In::Controller(wire::ControllerCommand {
+                    kind: wire::ControllerCommandKind::Copy as i32,
+                    copy_target: archive_after_module_reconnect.to_string_lossy().into_owned(),
+                    ..Default::default()
+                })),
+            })
+            .await
+            .unwrap();
+        let copied = frame(&mut controller_rx, 3).await;
+        assert!(matches!(
+            copied.body,
+            Some(wire::server_frame::Body::Controller(event))
+                if event.status == wire::StatusCode::Ok as i32
+        ));
+        let reopened = Storage::open(&archive_after_module_reconnect).unwrap();
+        assert_eq!(
+            reopened.read(&[Segment::Key("worker".into())]).unwrap(),
+            ReadResult::Value(serde_json::json!({"value": 42}))
+        );
+        drop(reopened);
+
+        // A reconnect supersedes the old controller stream.  The stale stream
+        // must fail before Storage::copy_verified can create its destination.
+        let (replacement_tx, mut replacement_rx) = connect(
+            address,
+            "controller",
+            b"controller-token",
+            wire::ParticipantRole::Controller as i32,
+        )
+        .await;
+        assert!(matches!(
+            frame(&mut replacement_rx, 1).await.body,
+            Some(wire::server_frame::Body::Handshake(_))
+        ));
+
+        controller_tx
+            .send(wire::ClientFrame {
+                request_id: 3,
+                body: Some(In::Controller(wire::ControllerCommand {
+                    kind: wire::ControllerCommandKind::Copy as i32,
+                    copy_target: archive_after_controller_reconnect.to_string_lossy().into_owned(),
+                    ..Default::default()
+                })),
+            })
+            .await
+            .unwrap();
+        let copied = frame(&mut controller_rx, 3).await;
+        assert!(matches!(
+            copied.body,
+            Some(wire::server_frame::Body::Controller(event))
+                if event.status == wire::StatusCode::StorageError as i32
+        ));
+        assert!(!archive_after_controller_reconnect.exists());
+        replacement_tx
+            .send(wire::ClientFrame {
+                request_id: 2,
+                body: Some(In::Controller(wire::ControllerCommand {
+                    kind: wire::ControllerCommandKind::Copy as i32,
+                    copy_target: archive_after_controller_reconnect.to_string_lossy().into_owned(),
+                    ..Default::default()
+                })),
+            })
+            .await
+            .unwrap();
+        let copied = frame(&mut replacement_rx, 2).await;
+        assert!(matches!(
+            copied.body,
+            Some(wire::server_frame::Body::Controller(event))
+                if event.status == wire::StatusCode::Ok as i32
+        ));
+        let reopened = Storage::open(&archive_after_controller_reconnect).unwrap();
+        assert_eq!(
+            reopened
+                .read(&[Segment::Key("worker".into())])
+                .unwrap(),
+            ReadResult::Value(serde_json::json!({"value": 42}))
+        );
+        assert!(reopened
+            .reader()
+            .unwrap()
+            .metadata("checkpoint:worker")
+            .unwrap()
+            .is_some());
+        drop(reopened);
+        drop(router);
         let _ = std::fs::remove_dir_all(directory);
     }
 }
